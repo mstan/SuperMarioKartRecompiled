@@ -35,7 +35,9 @@ bash tools/regen.sh
 
 DSP-1 firmware is not committed. The runner searches
 `SNESRECOMP_DSP1_ROM`, `dsp1b.rom`, `dsp1.rom`, `dsp1.bin`, and the same names
-under `firmware/`.
+under `firmware/`. A found image always selects the instruction-level LLE
+backend. Without one, the firmware-free HLE backend handles SMK's
+firmware-verified command set and stops loudly on any unverified command.
 
 ## Build
 
@@ -47,7 +49,7 @@ After regeneration creates `src/gen/*.c`:
 
 Generated C is derived from copyrighted ROM data and is ignored by git.
 
-## LLE preflight
+## DSP-1 preflight
 
 Build the finite, headless interpreter runner:
 
@@ -55,17 +57,24 @@ Build the finite, headless interpreter runner:
 .\tools\build_lle_ref.ps1
 ```
 
-After staging the verified game ROM, run the DSP-1 logic/audio soak with either
-supplied firmware layout:
+After staging the verified game ROM, run the firmware-free DSP-1 soak:
+
+```powershell
+py -3 .\tools\soak_hle.py
+```
+
+Run the LLE floor with either supplied firmware layout:
 
 ```powershell
 py -3 .\tools\soak_lle.py --firmware E:\Downloads\dsp1.rom
 ```
 
-The default is 36,000 frames. The report under `soak-results/lle/` requires a
+The default is 36,000 frames. Reports under `soak-results/hle/` or
+`soak-results/lle/` require a
 clean process exit, exact requested frame count, sustained WRAM/CPU progress,
-continuous non-silent audio without ring underruns, nonzero DSP-1 execution,
-changing nonblank rendered frames, and no fatal/off-rails markers. A
+continuous non-silent audio without ring underruns, nonzero DSP-1 host traffic,
+backend-specific execution checks, changing nonblank rendered frames, and no
+fatal/off-rails markers. A
 representative rendered frame is written as `representative.ppm`.
 
 For diagnostics only, `--allow-unverified-rom` permits a patched derivative to

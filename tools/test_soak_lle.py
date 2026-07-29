@@ -13,6 +13,7 @@ assert SPEC is not None and SPEC.loader is not None
 SOAK_LLE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SOAK_LLE)
 metric_failures = SOAK_LLE.metric_failures
+parse_backend = SOAK_LLE.parse_backend
 parse_pass_metrics = SOAK_LLE.parse_pass_metrics
 
 EXPECTED_SMK_SHA256 = (
@@ -41,6 +42,18 @@ class SoakContractTest(unittest.TestCase):
         self.assertEqual(metrics["frames"], 3600)
         self.assertEqual(metrics["video_hash"], 0x0123456789ABCDEF)
         self.assertEqual(metric_failures(metrics, 3600), [])
+        self.assertEqual(parse_backend("ref: dsp1_backend=lle\n" + PASS_LINE), "lle")
+
+    def test_hle_requires_zero_firmware_instructions(self) -> None:
+        metrics = parse_pass_metrics(PASS_LINE)
+        assert metrics is not None
+        metrics["dsp1_insns"] = 0
+        self.assertEqual(metric_failures(metrics, 3600, "hle"), [])
+        metrics["dsp1_insns"] = 1
+        failures = metric_failures(metrics, 3600, "hle")
+        self.assertTrue(
+            any("unexpectedly executed" in failure for failure in failures)
+        )
 
     def test_missing_metric_is_rejected(self) -> None:
         self.assertIsNone(parse_pass_metrics("ref: PASS frames=3600 master=1"))

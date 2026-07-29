@@ -20,6 +20,9 @@ FIRMWARE_SHA256 = {
     "5f2e5ed06b362be023b978b5978813ecb9a07c76592454b45c2a1ed17a0de349",
 }
 PASS_RE = re.compile(r"^ref: PASS (?P<fields>.+)$", re.MULTILINE)
+BACKEND_RE = re.compile(
+    r"^ref: dsp1_backend=(?P<backend>lle|hle)$", re.MULTILINE
+)
 REQUIRED_METRICS = {
     "frames",
     "master",
@@ -45,6 +48,8 @@ ERROR_MARKERS = (
     "dsp-1 firmware missing",
     "ran without firmware",
     "executed zero instructions",
+    "dsp-1 hle failed",
+    "hle stopped on unsupported",
     "ref fatal:",
     "[off-rails",
     "assertion failed",
@@ -86,7 +91,14 @@ def parse_pass_metrics(output: str) -> dict[str, int] | None:
     return metrics
 
 
-def metric_failures(metrics: dict[str, int], requested_frames: int) -> list[str]:
+def parse_backend(output: str) -> str | None:
+    match = BACKEND_RE.search(output)
+    return match.group("backend") if match else None
+
+
+def metric_failures(
+    metrics: dict[str, int], requested_frames: int, backend: str = "lle"
+) -> list[str]:
     failures: list[str] = []
 
     def require(condition: bool, message: str) -> None:
@@ -135,18 +147,30 @@ def metric_failures(metrics: dict[str, int], requested_frames: int) -> list[str]
         metrics["video_frozen_max"] <= 1200,
         "rendered output froze for more than 1200 consecutive frames",
     )
-    require(metrics["dsp1_insns"] > 0, "DSP-1 firmware executed zero instructions")
+    if backend == "lle":
+        require(
+            metrics["dsp1_insns"] > 0,
+            "DSP-1 firmware executed zero instructions",
+        )
+    else:
+        require(
+            metrics["dsp1_insns"] == 0,
+            "firmware-free DSP-1 HLE unexpectedly executed firmware instructions",
+        )
     require(metrics["dsp1_reads"] > 0, "game performed zero DSP-1 host reads")
     require(metrics["dsp1_writes"] > 0, "game performed zero DSP-1 host writes")
     return failures
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(default_backend: str = "lle") -> argparse.Namespace:
     root = Path(__file__).resolve().parents[1]
     core = Path(r"F:\Projects\snesrecomp\_wt_smk_dsp1_snesrecomp")
     parser = argparse.ArgumentParser()
     parser.add_argument("--rom", type=Path, default=root / "smk.sfc")
-    parser.add_argument("--firmware", type=Path, required=True)
+    parser.add_argument("--firmware", type=Path)
+    parser.add_argument(
+        "--backend", choices=("lle", "hle"), default=default_backend
+    )
     parser.add_argument(
         "--runner",
         type=Path,
@@ -154,7 +178,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--frames", type=int, default=36000)
     parser.add_argument("--timeout", type=int, default=1800)
-    parser.add_argument("--out", type=Path, default=root / "soak-results" / "lle")
+    parser.add_argument("--out", type=Path)
     parser.add_argument(
         "--allow-unverified-rom",
         action="store_true",
@@ -170,46 +194,60 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> int:
-    args = parse_args()
-    for path, label in (
-        (args.rom, "SMK ROM"),
-        (args.firmware, "DSP-1 firmware"),
-        (args.runner, "headless runner"),
-    ):
+def main(default_backend: str = "lle") -> int:
+    args = parse_args(default_backend)
+    if args.out is None:
+        args.out = (
+            Path(__file__).resolve().parents[1] / "soak-results" / args.backend
+        )
+    paths = [(args.rom, "SMK ROM"), (args.runner, "headless runner")]
+    if args.backend == "lle":
+        if args.firmware is None:
+            print("soak_dsp1: --firmware is required for LLE", file=sys.stderr)
+            return 2
+        paths.append((args.firmware, "DSP-1 firmware"))
+    elif args.firmware is not None:
+        print("soak_dsp1: --firmware cannot be used with HLE", file=sys.stderr)
+        return 2
+    for path, label in paths:
         if not path.is_file():
-            print(f"soak_lle: {label} not found: {path}", file=sys.stderr)
+            print(f"soak_dsp1: {label} not found: {path}", file=sys.stderr)
             return 2
     if args.frames <= 0:
-        print("soak_lle: --frames must be positive", file=sys.stderr)
+        print("soak_dsp1: --frames must be positive", file=sys.stderr)
         return 2
 
     rom_hash = sha256(args.rom)
-    firmware_hash = sha256(args.firmware)
+    firmware_hash = sha256(args.firmware) if args.firmware else None
     rom_verified = rom_hash == SMK_SHA256
     if not rom_verified and not args.allow_unverified_rom:
         print(
-            f"soak_lle: SMK SHA-256 mismatch\n"
+            f"soak_dsp1: SMK SHA-256 mismatch\n"
             f"  expected: {SMK_SHA256}\n  actual:   {rom_hash}",
             file=sys.stderr,
         )
         return 2
     if not rom_verified:
         print(
-            "soak_lle: WARNING: development run with an unverified ROM; "
+            "soak_dsp1: WARNING: development run with an unverified ROM; "
             "this cannot qualify the clean-SMK gate",
             file=sys.stderr,
         )
-    if args.firmware.stat().st_size != 8192 or firmware_hash not in FIRMWARE_SHA256:
+    if args.firmware and (
+        args.firmware.stat().st_size != 8192 or firmware_hash not in FIRMWARE_SHA256
+    ):
         print(
-            "soak_lle: firmware is not either supplied 8192-byte DSP-1 image",
+            "soak_dsp1: firmware is not either supplied 8192-byte DSP-1 image",
             file=sys.stderr,
         )
         return 2
 
     args.out.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
-    environment["SNESRECOMP_DSP1_ROM"] = str(args.firmware.resolve())
+    if args.firmware:
+        environment["SNESRECOMP_DSP1_ROM"] = str(args.firmware.resolve())
+    else:
+        environment.pop("SNESRECOMP_DSP1_ROM", None)
     frame_dump = (args.out / "representative.ppm").resolve()
     final_frame_dump = (args.out / "final.ppm").resolve()
     for dump in (frame_dump, final_frame_dump):
@@ -247,7 +285,7 @@ def main() -> int:
         (args.out / "stderr.log").write_text(
             timeout_output(exc.stderr), encoding="utf-8"
         )
-        print(f"soak_lle: timed out after {args.timeout}s", file=sys.stderr)
+        print(f"soak_dsp1: timed out after {args.timeout}s", file=sys.stderr)
         return 1
 
     elapsed = time.monotonic() - started
@@ -257,6 +295,7 @@ def main() -> int:
     lowered = combined.lower()
     markers = [marker for marker in ERROR_MARKERS if marker in lowered]
     metrics = parse_pass_metrics(combined)
+    actual_backend = parse_backend(combined)
 
     report: dict[str, object] = {
         "command": command,
@@ -265,6 +304,8 @@ def main() -> int:
         "rom_sha256": rom_hash,
         "rom_verified": rom_verified,
         "firmware_sha256": firmware_hash,
+        "requested_backend": args.backend,
+        "actual_backend": actual_backend,
         "error_markers": markers,
         "representative_frame": str(frame_dump),
         "final_frame": str(final_frame_dump),
@@ -274,11 +315,15 @@ def main() -> int:
         failures.append(f"runner exited with code {result.returncode}")
     if markers:
         failures.append("fatal marker(s) found in runner output")
+    if actual_backend != args.backend:
+        failures.append(
+            f"runner used DSP-1 backend {actual_backend!r}, expected {args.backend!r}"
+        )
     if metrics is None:
         failures.append("runner PASS metrics were absent or incomplete")
     else:
         report["metrics"] = metrics
-        failures.extend(metric_failures(metrics, args.frames))
+        failures.extend(metric_failures(metrics, args.frames, args.backend))
     if not frame_dump.is_file() or frame_dump.stat().st_size <= 32:
         failures.append("representative rendered frame was not written")
     if not final_frame_dump.is_file() or final_frame_dump.stat().st_size <= 32:
@@ -294,18 +339,19 @@ def main() -> int:
         json.dumps(report, indent=2) + "\n", encoding="utf-8"
     )
     if not functional_passed:
-        print(f"soak_lle: FAIL; see {args.out / 'report.json'}", file=sys.stderr)
+        print(f"soak_dsp1: FAIL; see {args.out / 'report.json'}", file=sys.stderr)
         return 1
     if not rom_verified:
         assert metrics is not None
         print(
-            f"soak_lle: DEVELOPMENT PASS frames={metrics['frames']} "
+            f"soak_dsp1: DEVELOPMENT PASS backend={args.backend} "
+            f"frames={metrics['frames']} "
             f"(clean-ROM qualification remains false)"
         )
         return 0
     assert metrics is not None
     print(
-        f"soak_lle: PASS frames={metrics['frames']} "
+        f"soak_dsp1: PASS backend={args.backend} frames={metrics['frames']} "
         f"audio_samples={metrics['audio_samples']} "
         f"dsp1_insns={metrics['dsp1_insns']} elapsed={elapsed:.1f}s"
     )
