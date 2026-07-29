@@ -19,9 +19,27 @@ FIRMWARE_SHA256 = {
     "91e87d11e1c30d172556bed2211cce2efa94ba595f58c5d264809ef4d363a97b",
     "5f2e5ed06b362be023b978b5978813ecb9a07c76592454b45c2a1ed17a0de349",
 }
-PASS_RE = re.compile(
-    r"ref: PASS frames=(\d+) master=(\d+) audio_samples=(\d+) dsp1_insns=(\d+)"
-)
+PASS_RE = re.compile(r"^ref: PASS (?P<fields>.+)$", re.MULTILINE)
+REQUIRED_METRICS = {
+    "frames",
+    "master",
+    "cpu_insns",
+    "logic_changes",
+    "logic_frozen_max",
+    "audio_samples",
+    "audio_active_frames",
+    "audio_underruns",
+    "audio_silent_max",
+    "audio_peak",
+    "video_active_frames",
+    "video_changes",
+    "video_blank_max",
+    "video_frozen_max",
+    "video_hash",
+    "dsp1_insns",
+    "dsp1_reads",
+    "dsp1_writes",
+}
 ERROR_MARKERS = (
     "opcode guard tripped",
     "dsp-1 firmware missing",
@@ -30,6 +48,9 @@ ERROR_MARKERS = (
     "ref fatal:",
     "[off-rails",
     "assertion failed",
+    "logic did not progress",
+    "audio did not produce",
+    "rendered video stayed",
 )
 
 
@@ -47,6 +68,79 @@ def timeout_output(value: str | bytes | None) -> str:
     return value or ""
 
 
+def parse_pass_metrics(output: str) -> dict[str, int] | None:
+    match = PASS_RE.search(output)
+    if not match:
+        return None
+    metrics: dict[str, int] = {}
+    for field in match.group("fields").split():
+        if "=" not in field:
+            continue
+        key, value = field.split("=", 1)
+        try:
+            metrics[key] = int(value, 16 if key == "video_hash" else 10)
+        except ValueError:
+            return None
+    if not REQUIRED_METRICS.issubset(metrics):
+        return None
+    return metrics
+
+
+def metric_failures(metrics: dict[str, int], requested_frames: int) -> list[str]:
+    failures: list[str] = []
+
+    def require(condition: bool, message: str) -> None:
+        if not condition:
+            failures.append(message)
+
+    frames = metrics["frames"]
+    require(frames == requested_frames, "runner did not complete the requested frames")
+    require(metrics["master"] > frames, "master clock did not advance")
+    require(metrics["cpu_insns"] > frames, "CPU instruction count did not advance")
+    require(
+        metrics["logic_changes"] >= max(1, frames // 10),
+        "WRAM logic state changed on fewer than 10% of frames",
+    )
+    require(
+        metrics["logic_frozen_max"] <= 600,
+        "WRAM logic state froze for more than 600 consecutive frames",
+    )
+    require(
+        metrics["audio_samples"] >= frames * 500,
+        "native audio production fell below 500 samples per frame",
+    )
+    require(
+        metrics["audio_active_frames"] >= max(1, frames // 4),
+        "non-silent audio occurred on fewer than 25% of frames",
+    )
+    require(metrics["audio_underruns"] == 0, "audio output ring underrun detected")
+    require(metrics["audio_peak"] > 0, "audio output remained silent")
+    require(
+        metrics["audio_silent_max"] <= 1200,
+        "audio remained silent for more than 1200 consecutive frames",
+    )
+    require(
+        metrics["video_active_frames"] >= max(1, frames // 2),
+        "rendered video was non-uniform on fewer than 50% of frames",
+    )
+    require(
+        metrics["video_changes"] >= max(1, frames // 600),
+        "rendered output did not change often enough for attract coverage",
+    )
+    require(
+        metrics["video_blank_max"] <= 600,
+        "rendered output stayed blank for more than 600 consecutive frames",
+    )
+    require(
+        metrics["video_frozen_max"] <= 1200,
+        "rendered output froze for more than 1200 consecutive frames",
+    )
+    require(metrics["dsp1_insns"] > 0, "DSP-1 firmware executed zero instructions")
+    require(metrics["dsp1_reads"] > 0, "game performed zero DSP-1 host reads")
+    require(metrics["dsp1_writes"] > 0, "game performed zero DSP-1 host writes")
+    return failures
+
+
 def parse_args() -> argparse.Namespace:
     root = Path(__file__).resolve().parents[1]
     core = Path(r"F:\Projects\snesrecomp\_wt_smk_dsp1_snesrecomp")
@@ -61,6 +155,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--frames", type=int, default=36000)
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument("--out", type=Path, default=root / "soak-results" / "lle")
+    parser.add_argument(
+        "--allow-unverified-rom",
+        action="store_true",
+        help="run a development derivative without qualifying it as the clean ROM",
+    )
+    parser.add_argument(
+        "--input",
+        action="append",
+        default=[],
+        metavar="START:DURATION:HEXMASK",
+        help="apply a deterministic controller-1 pulse; may be repeated",
+    )
     return parser.parse_args()
 
 
@@ -80,13 +186,20 @@ def main() -> int:
 
     rom_hash = sha256(args.rom)
     firmware_hash = sha256(args.firmware)
-    if rom_hash != SMK_SHA256:
+    rom_verified = rom_hash == SMK_SHA256
+    if not rom_verified and not args.allow_unverified_rom:
         print(
             f"soak_lle: SMK SHA-256 mismatch\n"
             f"  expected: {SMK_SHA256}\n  actual:   {rom_hash}",
             file=sys.stderr,
         )
         return 2
+    if not rom_verified:
+        print(
+            "soak_lle: WARNING: development run with an unverified ROM; "
+            "this cannot qualify the clean-SMK gate",
+            file=sys.stderr,
+        )
     if args.firmware.stat().st_size != 8192 or firmware_hash not in FIRMWARE_SHA256:
         print(
             "soak_lle: firmware is not either supplied 8192-byte DSP-1 image",
@@ -97,12 +210,22 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
     environment["SNESRECOMP_DSP1_ROM"] = str(args.firmware.resolve())
+    frame_dump = (args.out / "representative.ppm").resolve()
+    final_frame_dump = (args.out / "final.ppm").resolve()
+    for dump in (frame_dump, final_frame_dump):
+        dump.unlink(missing_ok=True)
     command = [
         str(args.runner.resolve()),
         str(args.rom.resolve()),
         "--frames",
         str(args.frames),
+        "--frame-dump",
+        str(frame_dump),
+        "--final-frame-dump",
+        str(final_frame_dump),
     ]
+    for input_event in args.input:
+        command.extend(("--input", input_event))
     started = time.monotonic()
     try:
         result = subprocess.run(
@@ -133,45 +256,58 @@ def main() -> int:
     combined = f"{result.stdout}\n{result.stderr}"
     lowered = combined.lower()
     markers = [marker for marker in ERROR_MARKERS if marker in lowered]
-    match = PASS_RE.search(combined)
+    metrics = parse_pass_metrics(combined)
 
     report: dict[str, object] = {
         "command": command,
         "elapsed_seconds": round(elapsed, 3),
         "exit_code": result.returncode,
         "rom_sha256": rom_hash,
+        "rom_verified": rom_verified,
         "firmware_sha256": firmware_hash,
         "error_markers": markers,
+        "representative_frame": str(frame_dump),
+        "final_frame": str(final_frame_dump),
     }
-    if match:
-        frames, master, audio_samples, dsp1_insns = map(int, match.groups())
-        report.update(
-            frames=frames,
-            master_cycles=master,
-            audio_samples=audio_samples,
-            dsp1_instructions=dsp1_insns,
-        )
+    failures: list[str] = []
+    if result.returncode != 0:
+        failures.append(f"runner exited with code {result.returncode}")
+    if markers:
+        failures.append("fatal marker(s) found in runner output")
+    if metrics is None:
+        failures.append("runner PASS metrics were absent or incomplete")
     else:
-        frames = audio_samples = dsp1_insns = 0
+        report["metrics"] = metrics
+        failures.extend(metric_failures(metrics, args.frames))
+    if not frame_dump.is_file() or frame_dump.stat().st_size <= 32:
+        failures.append("representative rendered frame was not written")
+    if not final_frame_dump.is_file() or final_frame_dump.stat().st_size <= 32:
+        failures.append("final rendered frame was not written")
 
-    passed = (
-        result.returncode == 0
-        and not markers
-        and match is not None
-        and frames == args.frames
-        and audio_samples >= frames * 500
-        and dsp1_insns > 0
-    )
-    report["passed"] = passed
+    functional_passed = not failures
+    qualification_passed = functional_passed and rom_verified
+    report["failures"] = failures
+    report["functional_passed"] = functional_passed
+    report["qualification_passed"] = qualification_passed
+    report["passed"] = qualification_passed
     (args.out / "report.json").write_text(
         json.dumps(report, indent=2) + "\n", encoding="utf-8"
     )
-    if not passed:
+    if not functional_passed:
         print(f"soak_lle: FAIL; see {args.out / 'report.json'}", file=sys.stderr)
         return 1
+    if not rom_verified:
+        assert metrics is not None
+        print(
+            f"soak_lle: DEVELOPMENT PASS frames={metrics['frames']} "
+            f"(clean-ROM qualification remains false)"
+        )
+        return 0
+    assert metrics is not None
     print(
-        f"soak_lle: PASS frames={frames} audio_samples={audio_samples} "
-        f"dsp1_insns={dsp1_insns} elapsed={elapsed:.1f}s"
+        f"soak_lle: PASS frames={metrics['frames']} "
+        f"audio_samples={metrics['audio_samples']} "
+        f"dsp1_insns={metrics['dsp1_insns']} elapsed={elapsed:.1f}s"
     )
     return 0
 

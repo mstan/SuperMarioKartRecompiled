@@ -56,11 +56,29 @@ After staging the verified game ROM, run the DSP-1 logic/audio soak with either
 supplied firmware layout:
 
 ```powershell
-python .\tools\soak_lle.py --firmware E:\Downloads\dsp1.rom
+py -3 .\tools\soak_lle.py --firmware E:\Downloads\dsp1.rom
 ```
 
 The default is 36,000 frames. The report under `soak-results/lle/` requires a
-clean process exit, exact requested frame count, continuous audio production,
-nonzero DSP-1 instruction execution, and no fatal/off-rails markers. This is a
-headless LLE gate; rendered-video and native-recomp attract coverage remain
-separate gates after generated game code and a host executable exist.
+clean process exit, exact requested frame count, sustained WRAM/CPU progress,
+continuous non-silent audio without ring underruns, nonzero DSP-1 execution,
+changing nonblank rendered frames, and no fatal/off-rails markers. A
+representative rendered frame is written as `representative.ppm`.
+
+For diagnostics only, `--allow-unverified-rom` permits a patched derivative to
+exercise the runtime while keeping `qualification_passed` false. It never
+substitutes for the exact clean-ROM hash required by the normal gate.
+Deterministic controller pulses use `--input START:DURATION:HEXMASK`; the mask
+is the runner's 12-bit pad layout (`0001` B, `0008` Start, `0100` A).
+`representative.ppm` captures the brightest active frame and `final.ppm`
+captures the exact final frame.
+
+Run the soak contract tests without ROM data:
+
+```powershell
+$env:PYTHONDONTWRITEBYTECODE = '1'
+py -3 .\tools\test_soak_lle.py
+```
+
+Native-recomp attract coverage remains a separate gate after generated game
+code and a host executable exist.
