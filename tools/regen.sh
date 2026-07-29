@@ -37,10 +37,19 @@ if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
 fi
 
 ANALYSIS_BACKEND="${SNESRECOMP_ANALYSIS_BACKEND:-native}"
+PROFILE_MANIFEST="${SNESRECOMP_PROFILE_MANIFEST-recomp/attract_profile.json}"
 case "$ANALYSIS_BACKEND" in
   native|python|auto) ;;
   *) echo "regen.sh: invalid SNESRECOMP_ANALYSIS_BACKEND: $ANALYSIS_BACKEND" >&2; exit 2 ;;
 esac
+PROFILE_ARGS=()
+if [ -n "$PROFILE_MANIFEST" ]; then
+  if [ ! -f "$PROFILE_MANIFEST" ]; then
+    echo "regen.sh: profile manifest not found: $PROFILE_MANIFEST" >&2
+    exit 2
+  fi
+  PROFILE_ARGS=(--profile-manifest "$PROFILE_MANIFEST")
+fi
 
 if [ "$ANALYSIS_BACKEND" = native ]; then
   "$PYTHON" "$SNESRECOMP_ROOT/tools/build_native_analyzer.py"
@@ -48,6 +57,6 @@ fi
 
 "$PYTHON" "$SNESRECOMP_ROOT/tools/v2_emit.py" --rom smk.sfc \
   --cfg-dir recomp --out-dir src/gen --cfg-roots --no-host-root-scan \
-  --analysis-backend "$ANALYSIS_BACKEND"
+  --analysis-backend "$ANALYSIS_BACKEND" "${PROFILE_ARGS[@]}"
 "$PYTHON" "$SNESRECOMP_ROOT/tools/v2_sync_funcs_h.py" \
   --cfg-dir recomp --out recomp/funcs.h

@@ -138,7 +138,6 @@ def metric_failures(
     require(metrics["dsp1_reads"] > 0, "game performed zero DSP-1 host reads")
     require(metrics["dsp1_writes"] > 0, "game performed zero DSP-1 host writes")
     require(metrics["aot_hits"] > 0, "generated/AOT dispatch executed zero entries")
-    require(metrics["interp_hits"] > 0, "interpreter fallback executed zero entries")
     require(metrics["strict"] == 1, "native strict gate did not pass")
     require(
         metrics["logic_changes"] >= max(1, frames // 10),

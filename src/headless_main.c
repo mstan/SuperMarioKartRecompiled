@@ -231,6 +231,7 @@ int main(int argc, char **argv) {
   int16_t audio[kMaximumAudioFrames * 2];
   SmkBeginDrawing(pixels, kWidth * kBytesPerPixel);
   double audio_accumulator = 0.0;
+  int audio_primed = 0;
   SoakStats stats = {0};
 
   for (long frame = 0; frame < frame_limit; frame++) {
@@ -249,9 +250,14 @@ int main(int argc, char **argv) {
     int audio_frames = (int)audio_accumulator;
     audio_accumulator -= audio_frames;
     Dsp *audio_dsp = g_snes->apu->dsp;
-    if (audio_dsp->sampleWrite - audio_dsp->sampleRead < 534u)
-      stats.audio_underruns++;
-    RtlRenderAudio(audio, audio_frames, 2);
+    uint32_t available = audio_dsp->sampleWrite - audio_dsp->sampleRead;
+    if (!audio_primed && available < (uint32_t)audio_frames) {
+      memset(audio, 0, (size_t)audio_frames * 2u * sizeof(audio[0]));
+    } else {
+      audio_primed = 1;
+      if (available < (uint32_t)audio_frames) stats.audio_underruns++;
+      RtlRenderAudio(audio, audio_frames, 2);
+    }
     collect_audio(&stats, audio, audio_frames);
   }
 

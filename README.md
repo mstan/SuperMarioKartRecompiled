@@ -33,6 +33,12 @@ Stage a verified ROM as `smk.sfc` in this directory, then run:
 bash tools/regen.sh
 ```
 
+Regeneration consumes the ROM-free 36,000-frame call-root profile at
+`recomp/attract_profile.json` by default. It promotes observed callable entries
+to AOT while retaining interpreter fallback for unproven or unsafe variants.
+Set `SNESRECOMP_PROFILE_MANIFEST` to another manifest, or to an empty string to
+disable profile roots.
+
 DSP-1 firmware is not committed. The runner searches
 `SNESRECOMP_DSP1_ROM`, `dsp1b.rom`, `dsp1.rom`, `dsp1.bin`, and the same names
 under `firmware/`. A found image always selects the instruction-level LLE
@@ -102,6 +108,18 @@ py -3 .\tools\soak_native.py --backend lle --firmware E:\Downloads\dsp1.rom
 The validator independently checks the native strict metrics and requires the
 complete 36,000-frame command set. It writes logs, the final frame, and a JSON
 report under `soak-results/native-hle/` or `soak-results/native-lle/`.
+
+Compare the two completed reports:
+
+```powershell
+py -3 .\tools\compare_native_soaks.py `
+  .\soak-results\native-hle\report.json `
+  .\soak-results\native-lle\report.json `
+  --out .\soak-results\native-pair.json
+```
+
+The paired gate requires the same ROM, the complete command set on both
+backends, close command and DSP host traffic, and matching logic progress.
 
 For diagnostics only, `--allow-unverified-rom` permits a patched derivative to
 exercise the runtime while keeping `qualification_passed` false. It never
