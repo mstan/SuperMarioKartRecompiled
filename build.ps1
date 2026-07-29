@@ -20,6 +20,7 @@ $Compiler = if (Test-Path 'C:\msys64\mingw64\bin\gcc.exe') {
 & $CMake -S $Root -B $Build -G Ninja `
     "-DCMAKE_C_COMPILER=$($Compiler.Replace('\', '/'))" `
     "-DCMAKE_MAKE_PROGRAM=$($Ninja.Replace('\', '/'))" `
+    -DSNESRECOMP_SDL_BACKEND=SDL2 `
     -DCMAKE_BUILD_TYPE=Release
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $CMake --build $Build --config Release --parallel

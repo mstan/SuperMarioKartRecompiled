@@ -52,8 +52,14 @@ After regeneration creates `src/gen/*.c`:
 
 ```powershell
 .\build.ps1
+.\build\SuperMarioKartSNESRecomp.exe .\smk.sfc
 .\build\SuperMarioKartSNESRecompHeadless.exe .\smk.sfc 600
 ```
+
+The SDL desktop build accepts keyboard and game-controller input. Arrow keys
+move; `Z`/`X` are B/A; `A`/`S` are Y/X; `Q`/`W` are L/R; `Enter` is Start;
+right Shift is Select. `P` pauses, `F5`/`F9` save and load slot zero, `F11`
+toggles fullscreen, and Escape exits.
 
 The headless native host uses the exact generated/AOT dispatch table with
 interpreter fallback for uncovered entries. It verifies the clean ROM hash,

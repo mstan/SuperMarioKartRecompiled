@@ -1,4 +1,5 @@
 build/
+saves/
 src/gen/
 *.sfc
 *.smc
