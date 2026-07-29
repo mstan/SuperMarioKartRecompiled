@@ -15,6 +15,9 @@ SPEC.loader.exec_module(SOAK_LLE)
 metric_failures = SOAK_LLE.metric_failures
 parse_pass_metrics = SOAK_LLE.parse_pass_metrics
 
+EXPECTED_SMK_SHA256 = (
+    "2ada8919688087be60a6a48cace8f877add60c45d2e5d09e2442faa55be62a49"
+)
 
 PASS_LINE = (
     "ref: PASS frames=3600 master=1286524800 cpu_insns=40000000 "
@@ -28,6 +31,9 @@ PASS_LINE = (
 
 
 class SoakContractTest(unittest.TestCase):
+    def test_clean_rom_identity_is_canonical_usa_dump(self) -> None:
+        self.assertEqual(SOAK_LLE.SMK_SHA256, EXPECTED_SMK_SHA256)
+
     def test_complete_pass_line_parses(self) -> None:
         metrics = parse_pass_metrics(PASS_LINE)
         self.assertIsNotNone(metrics)

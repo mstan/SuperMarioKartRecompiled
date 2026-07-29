@@ -8,7 +8,10 @@ Target ROM:
 - Region/revision: `SNS-MK-USA`, `SNS-MK-0`
 - Board: `SHVC-1K1X-10`
 - Cartridge hardware: LoROM + 2 KiB SRAM + Nintendo DSP-1B / NEC uPD7725
-- Expected SHA-256: `76d293e5a772eb2f326e173eac62ca323873b1f329f9b935a97ba86974e1fcd5`
+- Expected CRC32: `cd80db86`
+- Expected MD5: `7f25ce5a283d902694c52fb1152fa61a`
+- Expected SHA-1: `47e103d8398cf5b7cbb42b95df3a3c270691163b`
+- Expected SHA-256: `2ada8919688087be60a6a48cace8f877add60c45d2e5d09e2442faa55be62a49`
 
 This project expects the DSP-1-enabled framework worktree at:
 
