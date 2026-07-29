@@ -1,0 +1,11 @@
+# Start a one-player Mushroom Cup race and advance the start sequence.
+650:2:008
+750:2:010
+780:1:001
+910:1:001
+1040:1:001
+1170:1:001
+1300:1:001
+1430:1:001
+2250:1:001
+2400:1:001

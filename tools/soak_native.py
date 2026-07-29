@@ -209,6 +209,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument("--out", type=Path)
     parser.add_argument(
+        "--input",
+        action="append",
+        default=[],
+        metavar="START:DURATION:HEXMASK",
+    )
+    parser.add_argument("--input-file", type=Path)
+    parser.add_argument(
         "--allow-unverified-rom",
         action="store_true",
         help="run a development derivative without qualifying it as the clean ROM",
@@ -222,6 +229,8 @@ def main() -> int:
     if args.out is None:
         args.out = root / "soak-results" / f"native-{args.backend}"
     paths = [(args.rom, "SMK ROM"), (args.runner, "native runner")]
+    if args.input_file is not None:
+        paths.append((args.input_file, "input script"))
     if args.backend == "lle":
         if args.firmware is None:
             print("soak_native: --firmware is required for LLE", file=sys.stderr)
@@ -275,6 +284,10 @@ def main() -> int:
         str(args.rom.resolve()),
         str(args.frames),
     ]
+    for event in args.input:
+        command.extend(("--input", event))
+    if args.input_file is not None:
+        command.extend(("--input-file", str(args.input_file.resolve())))
 
     started = time.monotonic()
     try:

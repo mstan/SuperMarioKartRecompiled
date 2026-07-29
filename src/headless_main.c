@@ -21,6 +21,68 @@ static const uint8_t kSmkSha256[32] = {
     0x24, 0x42, 0xfa, 0xa5, 0x5b, 0xe6, 0x2a, 0x49,
 };
 
+typedef struct InputEvent {
+  uint64_t start;
+  uint64_t duration;
+  uint16_t mask;
+} InputEvent;
+
+static InputEvent g_input_events[128];
+static size_t g_input_event_count;
+
+static int add_input_event(const char *text) {
+  unsigned long long start = 0;
+  unsigned long long duration = 0;
+  unsigned mask = 0;
+  char trailing = '\0';
+  if (g_input_event_count >=
+          sizeof(g_input_events) / sizeof(g_input_events[0]) ||
+      sscanf(text, "%llu:%llu:%x%c", &start, &duration, &mask, &trailing) !=
+          3 ||
+      !duration || mask > 0x0fffu)
+    return 0;
+  g_input_events[g_input_event_count++] =
+      (InputEvent){(uint64_t)start, (uint64_t)duration, (uint16_t)mask};
+  return 1;
+}
+
+static int load_input_file(const char *path) {
+  FILE *stream = fopen(path, "r");
+  if (!stream) return 0;
+  char line[256];
+  unsigned line_number = 0;
+  while (fgets(line, sizeof(line), stream)) {
+    line_number++;
+    char *comment = strchr(line, '#');
+    if (comment) *comment = '\0';
+    char *end = line + strlen(line);
+    while (end > line &&
+           (end[-1] == ' ' || end[-1] == '\t' ||
+            end[-1] == '\r' || end[-1] == '\n'))
+      *--end = '\0';
+    char *start = line;
+    while (*start == ' ' || *start == '\t') start++;
+    if (!*start) continue;
+    if (!add_input_event(start)) {
+      fprintf(stderr, "invalid input event at %s:%u\n", path, line_number);
+      fclose(stream);
+      return 0;
+    }
+  }
+  fclose(stream);
+  return 1;
+}
+
+static uint16_t input_for_frame(uint64_t frame) {
+  uint16_t input = 0;
+  for (size_t i = 0; i < g_input_event_count; i++) {
+    const InputEvent *event = &g_input_events[i];
+    if (frame >= event->start && frame - event->start < event->duration)
+      input |= event->mask;
+  }
+  return input;
+}
+
 static uint8_t *read_rom(const char *path, size_t *size_out,
                          uint8_t hash[32]) {
   FILE *stream = fopen(path, "rb");
@@ -179,13 +241,110 @@ static int write_ppm(const char *path, const uint8_t *pixels) {
   return ok;
 }
 
+static int maybe_write_raw_frame(long frame, const uint8_t *pixels) {
+  static int initialized;
+  static const char *directory;
+  static long from;
+  static long to;
+  static long step;
+  if (!initialized) {
+    initialized = 1;
+    directory = getenv("SNESRECOMP_FRAME_DUMP_DIR");
+    const char *value = getenv("SNESRECOMP_FRAME_DUMP_FROM");
+    from = value && value[0] ? strtol(value, NULL, 10) : 0;
+    value = getenv("SNESRECOMP_FRAME_DUMP_TO");
+    to = value && value[0] ? strtol(value, NULL, 10) : -1;
+    value = getenv("SNESRECOMP_FRAME_DUMP_STEP");
+    step = value && value[0] ? strtol(value, NULL, 10) : 1;
+    if (step < 1) step = 1;
+  }
+  if (!directory || !directory[0] || frame < from ||
+      (to >= 0 && frame > to) || (frame - from) % step)
+    return 1;
+  char path[1024];
+  if (snprintf(path, sizeof(path), "%s/frame_%06ld.raw", directory, frame) >=
+      (int)sizeof(path))
+    return 0;
+  FILE *stream = fopen(path, "wb");
+  if (!stream) return 0;
+  size_t size = 256u * 224u * 4u;
+  int ok = fwrite(pixels, 1, size, stream) == size;
+  if (fclose(stream) != 0) ok = 0;
+  return ok;
+}
+
+static int trace_wram(uint64_t frame) {
+  static int initialized;
+  static FILE *stream;
+  static uint8_t previous[0x2000];
+  static int primed;
+  if (!initialized) {
+    initialized = 1;
+    const char *path = getenv("SNESRECOMP_WRAM_TRACE_FILE");
+    if (path && path[0]) stream = fopen(path, "w");
+    if (path && path[0] && !stream) return 0;
+  }
+  if (!stream) return 1;
+  for (uint32_t address = 0; address < sizeof(previous); address++) {
+    uint8_t value = g_ram[address];
+    if (!primed || value != previous[address]) {
+      fprintf(stream,
+              "{\"f\":%llu,\"adr\":\"0x%05x\",\"old\":\"0x%02x\","
+              "\"val\":\"0x%02x\"}\n",
+              (unsigned long long)frame, address,
+              primed ? previous[address] : 0, value);
+      previous[address] = value;
+    }
+  }
+  primed = 1;
+  if (frame % 30u == 0) fflush(stream);
+  return ferror(stream) == 0;
+}
+
+static int dump_wram(void) {
+  const char *path = getenv("SNESRECOMP_WRAM_DUMP");
+  if (!path || !path[0]) return 1;
+  FILE *stream = fopen(path, "wb");
+  if (!stream) return 0;
+  int ok = fwrite(g_ram, 1, sizeof(g_ram), stream) == sizeof(g_ram);
+  if (fclose(stream) != 0) ok = 0;
+  return ok;
+}
+
 int main(int argc, char **argv) {
-  if (argc < 2 || argc > 3) {
+  if (argc < 2) {
     fprintf(stderr,
-            "usage: SuperMarioKartSNESRecompHeadless <smk.sfc> [frames]\n");
+            "usage: SuperMarioKartSNESRecompHeadless <smk.sfc> [frames] "
+            "[--input start:duration:hexmask] [--input-file path]\n");
     return 2;
   }
-  long frame_limit = argc == 3 ? strtol(argv[2], NULL, 10) : 600;
+  long frame_limit = 600;
+  int have_frame_limit = 0;
+  for (int i = 2; i < argc; i++) {
+    if (!strcmp(argv[i], "--input") && i + 1 < argc) {
+      if (!add_input_event(argv[++i])) {
+        fprintf(stderr, "invalid --input event\n");
+        return 2;
+      }
+    } else if (!strcmp(argv[i], "--input-file") && i + 1 < argc) {
+      const char *path = argv[++i];
+      if (!load_input_file(path)) {
+        fprintf(stderr, "unable to load input file: %s\n", path);
+        return 2;
+      }
+    } else if (!have_frame_limit) {
+      char *end = NULL;
+      frame_limit = strtol(argv[i], &end, 10);
+      if (!end || *end) {
+        fprintf(stderr, "invalid argument: %s\n", argv[i]);
+        return 2;
+      }
+      have_frame_limit = 1;
+    } else {
+      fprintf(stderr, "unexpected argument: %s\n", argv[i]);
+      return 2;
+    }
+  }
   if (frame_limit < 1 || frame_limit > 1000000) {
     fprintf(stderr, "frames must be between 1 and 1000000\n");
     return 2;
@@ -233,9 +392,15 @@ int main(int argc, char **argv) {
   double audio_accumulator = 0.0;
   int audio_primed = 0;
   SoakStats stats = {0};
+  uint16_t previous_input = 0;
 
   for (long frame = 0; frame < frame_limit; frame++) {
-    (void)RtlRunFrame(0);
+    uint16_t input = input_for_frame((uint64_t)frame);
+    if (input != previous_input) {
+      fprintf(stderr, "[input] frame=%ld mask=%03x\n", frame, input);
+      previous_input = input;
+    }
+    (void)RtlRunFrame(input);
     if (g_fail || !SmkLastLleResult()) {
       fprintf(stderr,
               "smk_native: runtime failure frame=%ld resume=$%06x\n",
@@ -246,6 +411,16 @@ int main(int argc, char **argv) {
     collect_logic(&stats, frame);
     SmkDrawPpuFrame();
     collect_video(&stats, pixels, frame);
+    if (!trace_wram((uint64_t)frame + 1u)) {
+      fprintf(stderr, "smk_native: unable to write WRAM trace\n");
+      free(rom);
+      return 9;
+    }
+    if (!maybe_write_raw_frame(frame, pixels)) {
+      fprintf(stderr, "smk_native: unable to write raw frame %ld\n", frame);
+      free(rom);
+      return 8;
+    }
     audio_accumulator += 32040.0 / 60.098811862;
     int audio_frames = (int)audio_accumulator;
     audio_accumulator -= audio_frames;
@@ -326,6 +501,11 @@ int main(int argc, char **argv) {
           (unsigned long long)stats.video_changes,
           (unsigned long long)stats.video_blank_max,
           (unsigned long long)stats.video_frozen_max, strict_pass);
+  if (!dump_wram()) {
+    fprintf(stderr, "smk_native: unable to write WRAM dump\n");
+    free(rom);
+    return 10;
+  }
   free(rom);
   return 0;
 }

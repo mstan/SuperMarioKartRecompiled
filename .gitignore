@@ -12,7 +12,10 @@ src/gen/
 *.ilk
 *.lib
 *.exp
+*.srm
 __pycache__/
 *.pyc
+snesref_audio.wav
+snesref_trace.jsonl
 soak-results/
 tier2_coverage.json

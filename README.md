@@ -68,6 +68,19 @@ continuation in savestates, and uses firmware-free DSP-1 HLE unless a firmware
 image is found. Set `SNESRECOMP_FRAME_DUMP` to write the final 256x224 PPM.
 Generated C is derived from copyrighted ROM data and is ignored by git.
 
+Deterministic input uses the same `start:duration:hex-mask` format as snesref:
+
+```powershell
+.\build\SuperMarioKartSNESRecompHeadless.exe .\smk.sfc 2801 `
+    --input-file .\tools\smk-one-player-race.txt
+```
+
+For differential debugging, `SNESRECOMP_WRAM_TRACE_FILE` records low-WRAM
+changes as JSONL, `SNESRECOMP_WRAM_DUMP` writes final full WRAM, and the
+`SNESRECOMP_FRAME_DUMP_DIR`, `SNESRECOMP_FRAME_DUMP_FROM`,
+`SNESRECOMP_FRAME_DUMP_TO`, and `SNESRECOMP_FRAME_DUMP_STEP` variables select
+raw 256x224 BGRX frame captures.
+
 `SNESRECOMP_ALLOW_UNVERIFIED_ROM=1` exists only for private diagnostics against
 a derivative generated from that same image. Such a run always reports
 `verified=0` and cannot satisfy the clean-ROM gate.

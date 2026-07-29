@@ -9,19 +9,35 @@
 #include "snes/snes.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
 enum {
   kMasterClocksPerFrame = 1364u * 262u,
   kMaximumSlicesPerFrame = 8192,
+  kMaximumIrqEventsPerFrame = 8,
 };
+
+typedef struct SmkIrqPpuEvent {
+  uint16_t line;
+  uint8_t after[PPU_SAVESTATE_REGS_SIZE];
+  uint8_t changed[PPU_SAVESTATE_REGS_SIZE];
+  uint16_t oam[0x100];
+  uint8_t high_oam[0x20];
+} SmkIrqPpuEvent;
 
 static bool s_initialized;
 static uint32_t s_resume_pc;
 static uint64_t s_next_frame_master;
 static unsigned s_host_frames;
 static int s_last_lle_result = 1;
+static uint8_t s_frame_hdmaen;
+static uint8_t s_frame_ppu_start[PPU_SAVESTATE_REGS_SIZE];
+static uint16_t s_frame_oam_start[0x100];
+static uint8_t s_frame_high_oam_start[0x20];
+static SmkIrqPpuEvent s_irq_events[kMaximumIrqEventsPerFrame];
+static uint8_t s_irq_event_count;
 
 typedef struct SmkHostSnapshot {
   CpuState cpu;
@@ -36,7 +52,13 @@ typedef struct SmkHostSnapshot {
   int frame_counter;
   uint8_t initialized;
   uint8_t last_hdmaen;
+  uint8_t frame_hdmaen;
   uint8_t memsel;
+  uint8_t irq_event_count;
+  uint8_t frame_ppu_start[PPU_SAVESTATE_REGS_SIZE];
+  uint16_t frame_oam_start[0x100];
+  uint8_t frame_high_oam_start[0x20];
+  SmkIrqPpuEvent irq_events[kMaximumIrqEventsPerFrame];
 } SmkHostSnapshot;
 
 static uint32_t read_vector(uint16_t address) {
@@ -61,6 +83,23 @@ static int run_interrupt(uint16_t vector, uint64_t deadline) {
   return result;
 }
 
+static int run_irq(uint64_t deadline) {
+  uint16_t irq_line = g_snes->vTimer;
+  uint8_t before[PPU_SAVESTATE_REGS_SIZE];
+  memcpy(before, g_ppu, sizeof(before));
+  int result = run_interrupt(irq_vector(), deadline);
+  if (s_irq_event_count < kMaximumIrqEventsPerFrame) {
+    SmkIrqPpuEvent *event = &s_irq_events[s_irq_event_count++];
+    event->line = irq_line;
+    memcpy(event->after, g_ppu, sizeof(event->after));
+    memcpy(event->oam, g_ppu->oam, sizeof(event->oam));
+    memcpy(event->high_oam, g_ppu->highOam, sizeof(event->high_oam));
+    for (size_t i = 0; i < sizeof(event->changed); i++)
+      event->changed[i] = (uint8_t)(before[i] != event->after[i]);
+  }
+  return result;
+}
+
 static void run_one_frame(void) {
   if (!s_initialized) {
     cpu_state_init(&g_cpu, g_ram);
@@ -77,13 +116,20 @@ static void run_one_frame(void) {
   while (s_next_frame_master <= g_cpu.master_cycles)
     s_next_frame_master += (uint64_t)kMasterClocksPerFrame;
   uint64_t deadline = s_next_frame_master;
+  s_irq_event_count = 0;
 
   if (s_host_frames > 0 && g_snes->nmiEnabled) {
     g_snes->inNmi = true;
     s_last_lle_result = run_interrupt(nmi_vector(), deadline);
+    s_frame_hdmaen = g_snesrecomp_last_hdmaen;
   }
+  memcpy(s_frame_ppu_start, g_ppu, sizeof(s_frame_ppu_start));
+  memcpy(s_frame_oam_start, g_ppu->oam, sizeof(s_frame_oam_start));
+  memcpy(s_frame_high_oam_start, g_ppu->highOam,
+         sizeof(s_frame_high_oam_start));
 
   int slices = 0;
+  bool irq_serviced = false;
   while (s_last_lle_result && g_cpu.master_cycles < deadline &&
          slices < kMaximumSlicesPerFrame) {
     slices++;
@@ -92,12 +138,31 @@ static void run_one_frame(void) {
         interp_bridge_run_until_quiescent(&g_cpu, s_resume_pc);
     interp_bridge_set_master_deadline(0);
     s_resume_pc = interp_bridge_lle_resume_pc();
-
+    snes_sync_master_clock(g_snes, g_cpu.master_cycles);
     if (g_snes->inIrq && !g_cpu._flag_I) {
-      s_last_lle_result = run_interrupt(irq_vector(), deadline);
+      s_last_lle_result = run_irq(deadline);
+      irq_serviced = true;
+      continue;
+    }
+    if (!irq_serviced && (g_snes->hIrqEnabled || g_snes->vIrqEnabled) &&
+        !g_cpu._flag_I) {
+      g_snes->inIrq = true;
+      s_last_lle_result = run_irq(deadline);
+      irq_serviced = true;
       continue;
     }
     if (interp_bridge_lle_took_wai()) break;
+  }
+
+  /* Generated CPU cycle estimates are conservative enough that the host
+   * deadline can land just before an enabled H/V comparator. The deferred PPU
+   * renderer still needs that frame's scanline IRQ state (SMK installs its
+   * lower-screen Mode 7 camera there), so deliver the one pending comparator
+   * event if the live clock did not reach it naturally. */
+  if (s_last_lle_result && !irq_serviced &&
+      (g_snes->hIrqEnabled || g_snes->vIrqEnabled) && !g_cpu._flag_I) {
+    g_snes->inIrq = true;
+    s_last_lle_result = run_irq(deadline);
   }
 
   if (slices >= kMaximumSlicesPerFrame) {
@@ -122,8 +187,33 @@ void SmkBeginDrawing(uint8_t *pixels, size_t pitch) {
 void SmkDrawPpuFrame(void) {
   SimpleHdma channels[8];
   bool active[8] = {false};
+  uint8_t cpu_ppu_registers[PPU_SAVESTATE_REGS_SIZE];
+  uint16_t cpu_oam[0x100];
+  uint8_t cpu_high_oam[0x20];
+  uint8_t post_wrap_event = 0;
+  bool crossed_vblank = false;
 
-  dma_startDma(g_dma, g_snesrecomp_last_hdmaen, true);
+  memcpy(cpu_ppu_registers, g_ppu, sizeof(cpu_ppu_registers));
+  memcpy(cpu_oam, g_ppu->oam, sizeof(cpu_oam));
+  memcpy(cpu_high_oam, g_ppu->highOam, sizeof(cpu_high_oam));
+  memcpy(g_ppu, s_frame_ppu_start, sizeof(s_frame_ppu_start));
+  memcpy(g_ppu->oam, s_frame_oam_start, sizeof(s_frame_oam_start));
+  memcpy(g_ppu->highOam, s_frame_high_oam_start,
+         sizeof(s_frame_high_oam_start));
+  /* The CPU interval begins late in the frame and wraps through VBlank.
+   * SMK's final pre-wrap IRQ uploads the race OAM used from scanline zero. */
+  for (uint8_t i = 1; i < s_irq_event_count; i++) {
+    if (s_irq_events[i].line < s_irq_events[i - 1].line) {
+      post_wrap_event = i;
+      crossed_vblank = true;
+      memcpy(g_ppu->oam, s_irq_events[i - 1].oam,
+             sizeof(s_irq_events[i - 1].oam));
+      memcpy(g_ppu->highOam, s_irq_events[i - 1].high_oam,
+             sizeof(s_irq_events[i - 1].high_oam));
+      break;
+    }
+  }
+  dma_startDma(g_dma, s_frame_hdmaen, true);
   for (int channel = 0; channel < 8; channel++) {
     active[channel] = g_dma->channel[channel].hdmaActive;
     if (active[channel])
@@ -131,6 +221,33 @@ void SmkDrawPpuFrame(void) {
   }
 
   for (int line = 0; line <= 224; line++) {
+    for (uint8_t event_index = 0; event_index < s_irq_event_count;
+         event_index++) {
+      const SmkIrqPpuEvent *event = &s_irq_events[event_index];
+      const size_t inidisp_offset = offsetof(Ppu, inidisp);
+      uint16_t replay_line = (uint16_t)(event->line + 1u);
+      /* Forced blank affects the active line; unblank resumes rendering on
+       * the following line. ppu_runLine(N) writes output row N-1. */
+      if (event->changed[inidisp_offset] &&
+          !(event->after[inidisp_offset] & 0x80))
+        replay_line++;
+      if (replay_line == line) {
+        uint8_t *registers = (uint8_t *)g_ppu;
+        if (crossed_vblank && event_index == post_wrap_event) {
+          /* Rebase the first visible IRQ against the post-NMI frame state,
+           * rather than the pre-wrap IRQ that preceded it in CPU time. */
+          memcpy(registers, event->after, sizeof(event->after));
+        } else {
+          for (size_t i = 0; i < sizeof(event->changed); i++) {
+            if (event->changed[i]) registers[i] = event->after[i];
+          }
+        }
+        if (!crossed_vblank || event_index >= post_wrap_event) {
+          memcpy(g_ppu->oam, event->oam, sizeof(event->oam));
+          memcpy(g_ppu->highOam, event->high_oam, sizeof(event->high_oam));
+        }
+      }
+    }
     ppu_runLine(g_ppu, line);
     for (int channel = 0; channel < 8; channel++) {
       if (active[channel]) SimpleHdma_DoLine(&channels[channel]);
@@ -138,6 +255,9 @@ void SmkDrawPpuFrame(void) {
   }
   (void)ppu_checkOverscan(g_ppu);
   ppu_handleVblank(g_ppu);
+  memcpy(g_ppu, cpu_ppu_registers, sizeof(cpu_ppu_registers));
+  memcpy(g_ppu->oam, cpu_oam, sizeof(cpu_oam));
+  memcpy(g_ppu->highOam, cpu_high_oam, sizeof(cpu_high_oam));
 }
 
 static void save_extra(SaveLoadInfo *sli) {
@@ -156,7 +276,16 @@ static void save_extra(SaveLoadInfo *sli) {
   snapshot.frame_counter = snes_frame_counter;
   snapshot.initialized = s_initialized ? 1u : 0u;
   snapshot.last_hdmaen = g_snesrecomp_last_hdmaen;
+  snapshot.frame_hdmaen = s_frame_hdmaen;
   snapshot.memsel = g_memsel;
+  snapshot.irq_event_count = s_irq_event_count;
+  memcpy(snapshot.frame_ppu_start, s_frame_ppu_start,
+         sizeof(snapshot.frame_ppu_start));
+  memcpy(snapshot.frame_oam_start, s_frame_oam_start,
+         sizeof(snapshot.frame_oam_start));
+  memcpy(snapshot.frame_high_oam_start, s_frame_high_oam_start,
+         sizeof(snapshot.frame_high_oam_start));
+  memcpy(snapshot.irq_events, s_irq_events, sizeof(snapshot.irq_events));
   sli->func(sli, &snapshot, sizeof(snapshot));
 }
 
@@ -177,7 +306,19 @@ static void load_extra(SaveLoadInfo *sli, uint32_t version) {
   snes_frame_counter = snapshot.frame_counter;
   s_initialized = snapshot.initialized != 0;
   g_snesrecomp_last_hdmaen = snapshot.last_hdmaen;
+  s_frame_hdmaen = snapshot.frame_hdmaen;
   g_memsel = snapshot.memsel;
+  s_irq_event_count =
+      snapshot.irq_event_count <= kMaximumIrqEventsPerFrame
+          ? snapshot.irq_event_count
+          : kMaximumIrqEventsPerFrame;
+  memcpy(s_frame_ppu_start, snapshot.frame_ppu_start,
+         sizeof(s_frame_ppu_start));
+  memcpy(s_frame_oam_start, snapshot.frame_oam_start,
+         sizeof(s_frame_oam_start));
+  memcpy(s_frame_high_oam_start, snapshot.frame_high_oam_start,
+         sizeof(s_frame_high_oam_start));
+  memcpy(s_irq_events, snapshot.irq_events, sizeof(s_irq_events));
 }
 
 static void state_loaded(uint32_t version) {
@@ -194,6 +335,8 @@ static void session_reset(void) {
   s_next_frame_master = 0;
   s_host_frames = 0;
   s_last_lle_result = 1;
+  s_frame_hdmaen = 0;
+  s_irq_event_count = 0;
 }
 
 static const RtlGameInfo kSmkGameInfo = {
