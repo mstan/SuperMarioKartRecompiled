@@ -142,7 +142,6 @@ $env:PYTHONDONTWRITEBYTECODE = '1'
 py -3 -m unittest discover -s tools -p 'test_*.py' -v
 ```
 
-Native HLE and LLE development soaks cover the full observed 36,000-frame
-attract command set, including later command `0c` traffic. The recorded
-development metrics are in [SOAK_RESULTS.md](SOAK_RESULTS.md). Canonical
-clean-ROM regeneration and qualification remain the release gate.
+Canonical-ROM HLE and LLE soaks pass the full observed 36,000-frame attract
+command set, including later command `0c` traffic. The qualifying metrics are
+recorded in [SOAK_RESULTS.md](SOAK_RESULTS.md).
