@@ -1,0 +1,15 @@
+build/
+src/gen/
+*.sfc
+*.smc
+*.fig
+*.rom
+*.bin
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.lib
+*.exp
+__pycache__/
+*.pyc
