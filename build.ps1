@@ -1,7 +1,26 @@
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Build = Join-Path $Root 'build'
-cmake -S $Root -B $Build -G Ninja -DCMAKE_BUILD_TYPE=Release
+$CMake = if (Test-Path 'C:\msys64\mingw64\bin\cmake.exe') {
+    'C:\msys64\mingw64\bin\cmake.exe'
+} else {
+    (Get-Command cmake -ErrorAction Stop).Source
+}
+$Ninja = if (Test-Path 'C:\msys64\mingw64\bin\ninja.exe') {
+    'C:\msys64\mingw64\bin\ninja.exe'
+} else {
+    (Get-Command ninja -ErrorAction Stop).Source
+}
+$Compiler = if (Test-Path 'C:\msys64\mingw64\bin\gcc.exe') {
+    'C:\msys64\mingw64\bin\gcc.exe'
+} else {
+    (Get-Command gcc -ErrorAction Stop).Source
+}
+
+& $CMake -S $Root -B $Build -G Ninja `
+    "-DCMAKE_C_COMPILER=$($Compiler.Replace('\', '/'))" `
+    "-DCMAKE_MAKE_PROGRAM=$($Ninja.Replace('\', '/'))" `
+    -DCMAKE_BUILD_TYPE=Release
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-cmake --build $Build --config Release --parallel
+& $CMake --build $Build --config Release --parallel
 exit $LASTEXITCODE

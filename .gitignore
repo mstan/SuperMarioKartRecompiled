@@ -13,3 +13,4 @@ src/gen/
 *.exp
 __pycache__/
 *.pyc
+soak-results/
