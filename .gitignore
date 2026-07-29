@@ -14,3 +14,4 @@ src/gen/
 __pycache__/
 *.pyc
 soak-results/
+tier2_coverage.json

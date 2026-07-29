@@ -7,7 +7,7 @@ Target ROM:
 - Title: Super Mario Kart
 - Region/revision: `SNS-MK-USA`, `SNS-MK-0`
 - Board: `SHVC-1K1X-10`
-- Cartridge hardware: LoROM + 2 KiB SRAM + Nintendo DSP-1B / NEC uPD7725
+- Cartridge hardware: LoROM + 2 KiB SRAM + Nintendo DSP-1 / DSP-1B
 - Expected CRC32: `cd80db86`
 - Expected MD5: `7f25ce5a283d902694c52fb1152fa61a`
 - Expected SHA-1: `47e103d8398cf5b7cbb42b95df3a3c270691163b`
@@ -37,7 +37,8 @@ DSP-1 firmware is not committed. The runner searches
 `SNESRECOMP_DSP1_ROM`, `dsp1b.rom`, `dsp1.rom`, `dsp1.bin`, and the same names
 under `firmware/`. A found image always selects the instruction-level LLE
 backend. Without one, the firmware-free HLE backend handles SMK's
-firmware-verified command set and stops loudly on any unverified command.
+firmware-verified command set (`00`, `02`, `04`, `06`, `08`, `0a`, `0c`,
+`10`, `18`, `20`, `28`, and `80`) and stops loudly on any unverified command.
 
 ## Build
 
@@ -45,9 +46,19 @@ After regeneration creates `src/gen/*.c`:
 
 ```powershell
 .\build.ps1
+.\build\SuperMarioKartSNESRecompHeadless.exe .\smk.sfc 600
 ```
 
+The headless native host uses the exact generated/AOT dispatch table with
+interpreter fallback for uncovered entries. It verifies the clean ROM hash,
+drives NMI/IRQ and PPU/HDMA at finite frame boundaries, preserves its
+continuation in savestates, and uses firmware-free DSP-1 HLE unless a firmware
+image is found. Set `SNESRECOMP_FRAME_DUMP` to write the final 256x224 PPM.
 Generated C is derived from copyrighted ROM data and is ignored by git.
+
+`SNESRECOMP_ALLOW_UNVERIFIED_ROM=1` exists only for private diagnostics against
+a derivative generated from that same image. Such a run always reports
+`verified=0` and cannot satisfy the clean-ROM gate.
 
 ## DSP-1 preflight
 
@@ -77,6 +88,10 @@ backend-specific execution checks, changing nonblank rendered frames, and no
 fatal/off-rails markers. A
 representative rendered frame is written as `representative.ppm`.
 
+The native headless executable reports the same WRAM, audio, and video progress
+metrics. Those thresholds are enforced for the canonical ROM; an explicitly
+enabled derivative is labeled `DEVELOPMENT PASS` and can never qualify.
+
 For diagnostics only, `--allow-unverified-rom` permits a patched derivative to
 exercise the runtime while keeping `qualification_passed` false. It never
 substitutes for the exact clean-ROM hash required by the normal gate.
@@ -92,5 +107,6 @@ $env:PYTHONDONTWRITEBYTECODE = '1'
 py -3 .\tools\test_soak_lle.py
 ```
 
-Native-recomp attract coverage remains a separate gate after generated game
-code and a host executable exist.
+Native HLE and LLE development soaks cover the full observed 3,600-frame
+attract command set. Canonical clean-ROM regeneration and qualification remain
+the release gate.

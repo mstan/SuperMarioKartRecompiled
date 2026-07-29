@@ -1,0 +1,325 @@
+#include "smk_runtime.h"
+
+#include "common_cpu_infra.h"
+#include "common_rtl.h"
+#include "cpu_state.h"
+#include "sha256.h"
+#include "snes/apu.h"
+#include "snes/cart.h"
+#include "snes/dsp.h"
+#include "snes/dsp1.h"
+#include "snes/snes.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const uint8_t kSmkSha256[32] = {
+    0x2a, 0xda, 0x89, 0x19, 0x68, 0x80, 0x87, 0xbe,
+    0x60, 0xa6, 0xa4, 0x8c, 0xac, 0xe8, 0xf8, 0x77,
+    0xad, 0xd6, 0x0c, 0x45, 0xd2, 0xe5, 0xd0, 0x9e,
+    0x24, 0x42, 0xfa, 0xa5, 0x5b, 0xe6, 0x2a, 0x49,
+};
+
+static uint8_t *read_rom(const char *path, size_t *size_out,
+                         uint8_t hash[32]) {
+  FILE *stream = fopen(path, "rb");
+  if (!stream) return NULL;
+  if (fseek(stream, 0, SEEK_END) != 0) {
+    fclose(stream);
+    return NULL;
+  }
+  long length = ftell(stream);
+  if (length <= 0 || fseek(stream, 0, SEEK_SET) != 0) {
+    fclose(stream);
+    return NULL;
+  }
+  uint8_t *rom = (uint8_t *)malloc((size_t)length);
+  if (!rom || fread(rom, 1, (size_t)length, stream) != (size_t)length) {
+    free(rom);
+    fclose(stream);
+    return NULL;
+  }
+  fclose(stream);
+
+  size_t skip = (size_t)length % 1024u == 512u ? 512u : 0u;
+  *size_out = (size_t)length - skip;
+  if (skip) memmove(rom, rom + skip, *size_out);
+  sha256_compute(rom, *size_out, hash);
+  return rom;
+}
+
+static void print_hash(const uint8_t hash[32]) {
+  for (unsigned i = 0; i < 32; i++) fprintf(stderr, "%02x", hash[i]);
+}
+
+static uint64_t fnv1a(const uint8_t *data, size_t size) {
+  uint64_t hash = UINT64_C(14695981039346656037);
+  for (size_t i = 0; i < size; i++) {
+    hash ^= data[i];
+    hash *= UINT64_C(1099511628211);
+  }
+  return hash;
+}
+
+typedef struct SoakStats {
+  uint64_t logic_hash;
+  uint64_t logic_changes;
+  uint64_t logic_frozen_run;
+  uint64_t logic_frozen_max;
+  uint64_t video_hash;
+  uint64_t video_changes;
+  uint64_t video_active_frames;
+  uint64_t video_blank_run;
+  uint64_t video_blank_max;
+  uint64_t video_frozen_run;
+  uint64_t video_frozen_max;
+  uint64_t audio_active_frames;
+  uint64_t audio_silent_run;
+  uint64_t audio_silent_max;
+  uint64_t audio_underruns;
+  uint32_t audio_peak;
+} SoakStats;
+
+static void update_max(uint64_t value, uint64_t *maximum) {
+  if (value > *maximum) *maximum = value;
+}
+
+static void collect_logic(SoakStats *stats, long frame) {
+  uint64_t hash = fnv1a(g_ram, sizeof(g_ram));
+  if (frame > 0 && hash != stats->logic_hash) {
+    stats->logic_changes++;
+    stats->logic_frozen_run = 0;
+  } else if (frame > 0) {
+    stats->logic_frozen_run++;
+    update_max(stats->logic_frozen_run, &stats->logic_frozen_max);
+  }
+  stats->logic_hash = hash;
+}
+
+static void collect_video(SoakStats *stats, const uint8_t *pixels,
+                          long frame) {
+  const uint32_t *words = (const uint32_t *)pixels;
+  const size_t count = 256u * 224u;
+  uint32_t first = words[0] & 0x00ffffffu;
+  int active = 0;
+  for (size_t i = 1; i < count; i++) {
+    if ((words[i] & 0x00ffffffu) != first) {
+      active = 1;
+      break;
+    }
+  }
+
+  uint64_t hash = fnv1a(pixels, count * 4u);
+  if (frame > 0 && hash != stats->video_hash) {
+    stats->video_changes++;
+    stats->video_frozen_run = 0;
+  } else if (frame > 0) {
+    stats->video_frozen_run++;
+    update_max(stats->video_frozen_run, &stats->video_frozen_max);
+  }
+  stats->video_hash = hash;
+
+  if (active) {
+    stats->video_active_frames++;
+    stats->video_blank_run = 0;
+  } else {
+    stats->video_blank_run++;
+    update_max(stats->video_blank_run, &stats->video_blank_max);
+  }
+}
+
+static void collect_audio(SoakStats *stats, const int16_t *audio,
+                          int frames) {
+  int active = 0;
+  for (int i = 0; i < frames * 2; i++) {
+    int sample = audio[i];
+    uint32_t magnitude =
+        (uint32_t)(sample < 0 ? -(int64_t)sample : sample);
+    if (magnitude) active = 1;
+    if (magnitude > stats->audio_peak) stats->audio_peak = magnitude;
+  }
+  if (active) {
+    stats->audio_active_frames++;
+    stats->audio_silent_run = 0;
+  } else {
+    stats->audio_silent_run++;
+    update_max(stats->audio_silent_run, &stats->audio_silent_max);
+  }
+}
+
+static int strict_soak_passes(const SoakStats *stats, long frames,
+                              uint32_t audio_samples) {
+  return stats->logic_changes >= (uint64_t)(frames / 10) &&
+         stats->logic_frozen_max <= 600 &&
+         audio_samples >= (uint32_t)frames * 500u &&
+         stats->audio_active_frames >= (uint64_t)(frames / 4) &&
+         stats->audio_underruns == 0 && stats->audio_peak > 0 &&
+         stats->audio_silent_max <= 1200 &&
+         stats->video_active_frames >= (uint64_t)(frames / 2) &&
+         stats->video_changes >= (uint64_t)(frames / 600) &&
+         stats->video_blank_max <= 600 &&
+         stats->video_frozen_max <= 1200;
+}
+
+static int write_ppm(const char *path, const uint8_t *pixels) {
+  if (!path || !path[0]) return 1;
+  FILE *stream = fopen(path, "wb");
+  if (!stream) return 0;
+  int ok = fprintf(stream, "P6\n256 224\n255\n") > 0;
+  for (size_t i = 0; ok && i < 256u * 224u; i++) {
+    uint8_t rgb[3] = {
+        pixels[i * 4u + 2u],
+        pixels[i * 4u + 1u],
+        pixels[i * 4u],
+    };
+    ok = fwrite(rgb, 1, sizeof(rgb), stream) == sizeof(rgb);
+  }
+  if (fclose(stream) != 0) ok = 0;
+  return ok;
+}
+
+int main(int argc, char **argv) {
+  if (argc < 2 || argc > 3) {
+    fprintf(stderr,
+            "usage: SuperMarioKartSNESRecompHeadless <smk.sfc> [frames]\n");
+    return 2;
+  }
+  long frame_limit = argc == 3 ? strtol(argv[2], NULL, 10) : 600;
+  if (frame_limit < 1 || frame_limit > 1000000) {
+    fprintf(stderr, "frames must be between 1 and 1000000\n");
+    return 2;
+  }
+
+  size_t rom_size = 0;
+  uint8_t rom_hash[32];
+  uint8_t *rom = read_rom(argv[1], &rom_size, rom_hash);
+  if (!rom) {
+    fprintf(stderr, "unable to read ROM: %s\n", argv[1]);
+    return 2;
+  }
+  int verified =
+      rom_size == 0x80000u &&
+      memcmp(rom_hash, kSmkSha256, sizeof(kSmkSha256)) == 0;
+  const char *allow_unverified = getenv("SNESRECOMP_ALLOW_UNVERIFIED_ROM");
+  if (!verified && !(allow_unverified && allow_unverified[0] == '1')) {
+    fprintf(stderr, "unsupported SMK ROM (size=%zu sha256=", rom_size);
+    print_hash(rom_hash);
+    fprintf(stderr,
+            "); set SNESRECOMP_ALLOW_UNVERIFIED_ROM=1 only for diagnostics\n");
+    free(rom);
+    return 2;
+  }
+  if (!verified)
+    fprintf(stderr,
+            "[smk] unverified derivative enabled; results cannot qualify\n");
+
+  RtlRegisterGame(SmkGameInfo());
+  if (!SnesInit(rom, (int)rom_size)) {
+    fprintf(stderr, "snesrecomp rejected the ROM\n");
+    free(rom);
+    return 3;
+  }
+
+  enum {
+    kWidth = 256,
+    kHeight = 224,
+    kBytesPerPixel = 4,
+    kMaximumAudioFrames = 534,
+  };
+  static uint8_t pixels[kWidth * kHeight * kBytesPerPixel];
+  int16_t audio[kMaximumAudioFrames * 2];
+  SmkBeginDrawing(pixels, kWidth * kBytesPerPixel);
+  double audio_accumulator = 0.0;
+  SoakStats stats = {0};
+
+  for (long frame = 0; frame < frame_limit; frame++) {
+    (void)RtlRunFrame(0);
+    if (g_fail || !SmkLastLleResult()) {
+      fprintf(stderr,
+              "smk_native: runtime failure frame=%ld resume=$%06x\n",
+              frame, (unsigned)SmkResumePc());
+      free(rom);
+      return 4;
+    }
+    collect_logic(&stats, frame);
+    SmkDrawPpuFrame();
+    collect_video(&stats, pixels, frame);
+    audio_accumulator += 32040.0 / 60.098811862;
+    int audio_frames = (int)audio_accumulator;
+    audio_accumulator -= audio_frames;
+    Dsp *audio_dsp = g_snes->apu->dsp;
+    if (audio_dsp->sampleWrite - audio_dsp->sampleRead < 534u)
+      stats.audio_underruns++;
+    RtlRenderAudio(audio, audio_frames, 2);
+    collect_audio(&stats, audio, audio_frames);
+  }
+
+  Dsp1 *dsp1 = g_snes->cart->dsp1;
+  if (!dsp1 || dsp1_hle_failed(dsp1) ||
+      (!dsp1_firmware_loaded(dsp1) && !dsp1_hle_active(dsp1))) {
+    fprintf(stderr, "smk_native: DSP-1 backend failed\n");
+    free(rom);
+    return 5;
+  }
+  const char *frame_dump = getenv("SNESRECOMP_FRAME_DUMP");
+  if (!write_ppm(frame_dump, pixels)) {
+    fprintf(stderr, "smk_native: unable to write frame dump: %s\n",
+            frame_dump);
+    free(rom);
+    return 6;
+  }
+  uint64_t aot_hits = 0;
+  uint64_t interp_hits = 0;
+  extern void cpu_dispatch_found_totals(uint64_t *, uint64_t *);
+  cpu_dispatch_found_totals(&aot_hits, &interp_hits);
+  uint32_t audio_samples = g_snes->apu->dsp->sampleWrite;
+  int strict_pass =
+      frame_limit < 120 || strict_soak_passes(&stats, frame_limit,
+                                               audio_samples);
+  if (verified && !strict_pass) {
+    fprintf(stderr,
+            "smk_native: strict soak failed logic/audio/video thresholds\n");
+    free(rom);
+    return 7;
+  }
+  fputs("smk_native: dsp1_commands=", stderr);
+  int first_command = 1;
+  for (unsigned command = 0; command < 256; command++) {
+    uint64_t count = dsp1_command_count(dsp1, (uint8_t)command);
+    if (!count) continue;
+    fprintf(stderr, "%s%02x:%llu", first_command ? "" : ",", command,
+            (unsigned long long)count);
+    first_command = 0;
+  }
+  fputc('\n', stderr);
+  fprintf(stderr,
+          "smk_native: %s frames=%ld backend=%s resume=%06x "
+          "master=%llu video_hash=%016llx dsp1_reads=%llu "
+          "dsp1_writes=%llu aot_hits=%llu interp_hits=%llu verified=%d "
+          "logic_changes=%llu logic_frozen_max=%llu "
+          "audio_samples=%u audio_active_frames=%llu "
+          "audio_underruns=%llu audio_silent_max=%llu audio_peak=%u "
+          "video_active_frames=%llu video_changes=%llu "
+          "video_blank_max=%llu video_frozen_max=%llu strict=%d\n",
+          verified ? "PASS" : "DEVELOPMENT PASS", frame_limit,
+          dsp1_firmware_loaded(dsp1) ? "lle" : "hle",
+          (unsigned)SmkResumePc(),
+          (unsigned long long)g_cpu.master_cycles,
+          (unsigned long long)fnv1a(pixels, sizeof(pixels)),
+          (unsigned long long)dsp1_host_reads(dsp1),
+          (unsigned long long)dsp1_host_writes(dsp1),
+          (unsigned long long)aot_hits,
+          (unsigned long long)interp_hits, verified,
+          (unsigned long long)stats.logic_changes,
+          (unsigned long long)stats.logic_frozen_max, audio_samples,
+          (unsigned long long)stats.audio_active_frames,
+          (unsigned long long)stats.audio_underruns,
+          (unsigned long long)stats.audio_silent_max, stats.audio_peak,
+          (unsigned long long)stats.video_active_frames,
+          (unsigned long long)stats.video_changes,
+          (unsigned long long)stats.video_blank_max,
+          (unsigned long long)stats.video_frozen_max, strict_pass);
+  free(rom);
+  return 0;
+}
