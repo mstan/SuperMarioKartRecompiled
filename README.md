@@ -92,6 +92,17 @@ The native headless executable reports the same WRAM, audio, and video progress
 metrics. Those thresholds are enforced for the canonical ROM; an explicitly
 enabled derivative is labeled `DEVELOPMENT PASS` and can never qualify.
 
+Run the complete native attract soak against each DSP-1 backend:
+
+```powershell
+py -3 .\tools\soak_native.py --backend hle
+py -3 .\tools\soak_native.py --backend lle --firmware E:\Downloads\dsp1.rom
+```
+
+The validator independently checks the native strict metrics and requires the
+complete 36,000-frame command set. It writes logs, the final frame, and a JSON
+report under `soak-results/native-hle/` or `soak-results/native-lle/`.
+
 For diagnostics only, `--allow-unverified-rom` permits a patched derivative to
 exercise the runtime while keeping `qualification_passed` false. It never
 substitutes for the exact clean-ROM hash required by the normal gate.
@@ -104,9 +115,10 @@ Run the soak contract tests without ROM data:
 
 ```powershell
 $env:PYTHONDONTWRITEBYTECODE = '1'
-py -3 .\tools\test_soak_lle.py
+py -3 -m unittest discover -s tools -p 'test_*.py' -v
 ```
 
-Native HLE and LLE development soaks cover the full observed 3,600-frame
-attract command set. Canonical clean-ROM regeneration and qualification remain
-the release gate.
+Native HLE and LLE development soaks cover the full observed 36,000-frame
+attract command set, including later command `0c` traffic. The recorded
+development metrics are in [SOAK_RESULTS.md](SOAK_RESULTS.md). Canonical
+clean-ROM regeneration and qualification remain the release gate.
