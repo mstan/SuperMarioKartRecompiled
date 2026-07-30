@@ -18,6 +18,13 @@ enum {
   kMasterClocksPerFrame = 1364u * 262u,
   kMaximumSlicesPerFrame = 8192,
   kMaximumIrqEventsPerFrame = 8,
+  kRaceHudLayer = 1,
+  kRaceUpperHudBottom = 64,
+  kRaceLowerHudTop = 112,
+  kRaceLowerHudBottom = 176,
+  kRaceItemBoxRight = 175,
+  kRaceTimerLeft = 176,
+  kRaceLowerHudRightStart = 255,
 };
 
 typedef struct SmkIrqPpuEvent {
@@ -294,10 +301,19 @@ void SmkDrawPpuFrame(void) {
   memcpy(g_dma->channel, s_frame_dma_channels,
          sizeof(s_frame_dma_channels));
   if (s_widescreen_enabled) {
-    if (SmkGameplayActive())
+    if (SmkGameplayActive()) {
       PpuSetExtraSpace(g_ppu, s_widescreen_extra);
-    else
+      /* BG2 contains the item boxes and timers. The upper timer has room to
+       * move right; the lower timer stays clear of player two's rank column. */
+      PpuSetWidescreenLayerAnchorBand(
+          g_ppu, kRaceHudLayer, 0, kRaceUpperHudBottom,
+          kRaceItemBoxRight, kRaceTimerLeft);
+      PpuSetWidescreenLayerAnchorBandSlot(
+          g_ppu, 1, kRaceHudLayer, kRaceLowerHudTop, kRaceLowerHudBottom,
+          kRaceItemBoxRight, kRaceLowerHudRightStart);
+    } else {
       PpuSetExtraSpaceCentered(g_ppu, s_widescreen_extra);
+    }
   } else {
     PpuSetExtraSpace(g_ppu, 0);
   }
