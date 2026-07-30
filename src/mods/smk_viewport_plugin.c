@@ -33,14 +33,18 @@ static void smk_viewport_activate(void) {
         SmkDisplaySetMode(kSmkViewportLower);
       else
         SmkDisplaySetMode(kSmkViewportOriginal);
-    } else if (strcmp(option.id, "aspect") == 0) {
-      SmkDisplaySetWidescreen(strcmp(option.value, "16_9") == 0);
     }
   }
+}
+
+static void smk_widescreen_activate(void) {
+  SmkDisplaySetWidescreen(1);
 }
 
 SNES_MOD_CONSTRUCTOR(smk_register_viewport_plugin) {
   (void)snes_mod_register_reset_callback(smk_viewport_reset);
   (void)snes_mod_register_activation_plugin(
       "super-mario-kart.viewports", smk_viewport_activate);
+  (void)snes_mod_register_activation_plugin(
+      "super-mario-kart.widescreen", smk_widescreen_activate);
 }

@@ -1,9 +1,9 @@
 format_version = 1
 id = "super-mario-kart.enhancement.viewports"
-version = "1.1.0"
-name = "Super Mario Kart Viewports"
+version = "1.2.0"
+name = "Super Mario Kart Display"
 author = "SuperMarioKartRecompiled"
-description = "Presents SMK's stacked gameplay surfaces as independent 4:3 or expanded 16:9 viewports."
+description = "Controls gameplay viewport layout and true Mode 7 widescreen independently."
 license = "MIT"
 resolver = "declarative"
 save_compatibility = "shared"
@@ -14,7 +14,7 @@ rom_sha256 = "2ada8919688087be60a6a48cace8f877add60c45d2e5d09e2442faa55be62a49"
 
 [[feature]]
 id = "viewports"
-name = "Full-size gameplay viewports"
+name = "Gameplay viewports"
 description = "Show the driver and lower gameplay surfaces as separate full-size views."
 group = "Display"
 default_enabled = true
@@ -48,23 +48,17 @@ label = "Lower view only"
 value = "original"
 label = "Original stacked 4:3"
 
-[[option]]
-feature = "viewports"
-id = "aspect"
-label = "Gameplay aspect"
-description = "Render real additional Mode 7 columns for each gameplay viewport."
+[[feature]]
+id = "widescreen"
+name = "Expanded 16:9"
+description = "Render real additional Mode 7 columns for each full-size gameplay viewport."
 group = "Display"
-type = "choice"
-default = "16_9"
-
-[[option.choice]]
-value = "16_9"
-label = "Expanded 16:9"
-
-[[option.choice]]
-value = "4_3"
-label = "Original 4:3"
+default_enabled = true
 
 [[plugin]]
 feature = "viewports"
 id = "super-mario-kart.viewports"
+
+[[plugin]]
+feature = "widescreen"
+id = "super-mario-kart.widescreen"

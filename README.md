@@ -53,12 +53,13 @@ After regeneration creates `src/gen/*.c`:
 The desktop build opens the shared recomp-ui launcher, verifies the selected
 ROM, and exposes the preloaded Mods catalog. The viewport mod can preserve the
 original stacked screen, automatically switch to two side-by-side gameplay
-views, keep both views active at all times, or isolate either half. Its
-gameplay-aspect option defaults to expanded 16:9 and renders 43 real additional
-PPU columns on each side; it does not stretch the native picture. Menus remain
-centered at their original width. In one-player races the lower view remains
+views, keep both views active at all times, or isolate either half. The separate
+Expanded 16:9 feature renders 43 real additional PPU columns on each side; it
+does not stretch the native picture. Menus and the Original stacked layout
+remain at their native 4:3 width. In one-player races the lower view remains
 SMK's centered native map/rear-view surface; press the SNES X button to switch
-between them. In two-player races both independent cameras render at 16:9.
+between them. In two-player races both independent cameras render at 16:9 when
+Expanded 16:9 is enabled.
 
 The SDL desktop build accepts two game controllers. Arrow keys move player 1;
 `Z`/`X` are B/A; `A`/`S` are Y/X; `Q`/`W` are L/R; `Enter` is Start; right
