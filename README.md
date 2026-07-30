@@ -13,16 +13,10 @@ Target ROM:
 - Expected SHA-1: `47e103d8398cf5b7cbb42b95df3a3c270691163b`
 - Expected SHA-256: `2ada8919688087be60a6a48cace8f877add60c45d2e5d09e2442faa55be62a49`
 
-This project expects the DSP-1-enabled framework worktree at:
+Initialize the pinned framework and launcher dependencies after cloning:
 
-```text
-F:\Projects\snesrecomp\_wt_smk_dsp1_snesrecomp
-```
-
-Game-side work is developed in:
-
-```text
-F:\Projects\snesrecomp\_wt_smk_game
+```powershell
+git submodule update --init --recursive
 ```
 
 ## Regenerate
@@ -52,14 +46,22 @@ After regeneration creates `src/gen/*.c`:
 
 ```powershell
 .\build.ps1
-.\build\SuperMarioKartSNESRecomp.exe .\smk.sfc
+.\build\SuperMarioKartSNESRecomp.exe
 .\build\SuperMarioKartSNESRecompHeadless.exe .\smk.sfc 600
 ```
 
-The SDL desktop build accepts keyboard and game-controller input. Arrow keys
-move; `Z`/`X` are B/A; `A`/`S` are Y/X; `Q`/`W` are L/R; `Enter` is Start;
-right Shift is Select. `P` pauses, `F5`/`F9` save and load slot zero, `F11`
-toggles fullscreen, and Escape exits.
+The desktop build opens the shared recomp-ui launcher, verifies the selected
+ROM, and exposes the preloaded Mods catalog. The viewport mod can preserve the
+original stacked screen, automatically switch to two side-by-side 4:3
+gameplay views, keep both views active at all times, or isolate either half.
+In one-player races the lower view remains SMK's native map/rear-view surface;
+press the SNES X button to switch between them.
+
+The SDL desktop build accepts two game controllers. Arrow keys move player 1;
+`Z`/`X` are B/A; `A`/`S` are Y/X; `Q`/`W` are L/R; `Enter` is Start; right
+Shift is Select. `F6` cycles presentation modes at runtime, `P` pauses,
+`F5`/`F9` save and load slot zero, `F11` toggles fullscreen, and Escape exits.
+Set `SNESRECOMP_NO_LAUNCHER=1` to bypass recomp-ui for automated desktop runs.
 
 The headless native host uses the exact generated/AOT dispatch table with
 interpreter fallback for uncovered entries. It verifies the clean ROM hash,

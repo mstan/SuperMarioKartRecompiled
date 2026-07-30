@@ -1,12 +1,27 @@
 cmake_minimum_required(VERSION 3.16)
-project(SuperMarioKartSNESRecomp C)
+project(SuperMarioKartSNESRecomp C CXX)
 set(CMAKE_C_STANDARD 11)
 
-set(SNESRECOMP_ROOT "F:/Projects/snesrecomp/_wt_smk_dsp1_snesrecomp" CACHE PATH
+set(SNESRECOMP_ROOT "${CMAKE_SOURCE_DIR}/snesrecomp" CACHE PATH
     "Path to the snesrecomp checkout used by this game")
+set(RECOMP_UI_ROOT "${CMAKE_SOURCE_DIR}/recomp-ui" CACHE PATH
+    "Path to the recomp-ui checkout used by this game")
 set(SNESRECOMP_SDL_BACKEND "SDL2" CACHE STRING
     "Desktop SDL backend (SDL3 or SDL2)")
+set(SNESRECOMP_ENABLE_MODS ON CACHE BOOL
+    "Enable Super Mario Kart's built-in mod catalog" FORCE)
 include(${SNESRECOMP_ROOT}/runner/runner.cmake)
+include(${RECOMP_UI_ROOT}/recomp_ui.cmake)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(smk_display_test
+        tests/smk_display_test.c
+        src/smk_display.c)
+    target_include_directories(smk_display_test PRIVATE src)
+    add_test(NAME smk_display_geometry
+        COMMAND $<TARGET_FILE:smk_display_test>)
+endif()
 
 set(SMK_GEN_DIR "${CMAKE_SOURCE_DIR}/src/gen" CACHE PATH
     "Directory containing private generated Super Mario Kart C sources")
@@ -33,7 +48,9 @@ add_executable(SuperMarioKartSNESRecompHeadless
 add_executable(SuperMarioKartSNESRecomp
     ${SNESRECOMP_RUNNER_SOURCES}
     ${SMK_GEN_SOURCES}
+    src/mods/smk_viewport_plugin.c
     src/sdl_main.c
+    src/smk_display.c
     src/smk_runtime.c
 )
 
@@ -63,3 +80,13 @@ endfunction()
 configure_smk_target(SuperMarioKartSNESRecompHeadless)
 configure_smk_target(SuperMarioKartSNESRecomp)
 snesrecomp_target_sdl(SuperMarioKartSNESRecomp)
+recomp_target_launcher_ui(SuperMarioKartSNESRecomp CONSOLE snes)
+
+set(SMK_PRELOADED_MODS "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded")
+if(EXISTS "${SMK_PRELOADED_MODS}/packages")
+    add_custom_command(TARGET SuperMarioKartSNESRecomp POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${SMK_PRELOADED_MODS}"
+            "$<TARGET_FILE_DIR:SuperMarioKartSNESRecomp>/mods"
+        COMMENT "Preloading the Super Mario Kart mod catalog")
+endif()

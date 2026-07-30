@@ -3,8 +3,13 @@
 #include "common_rtl.h"
 #include "cpu_state.h"
 #include "host_report.h"
+#include "host_paths.h"
+#include "mod_runtime.h"
+#include "recomp_launcher.h"
+#include "launcher_profile.h"
 #include "sha256.h"
 #include "snes/snes.h"
+#include "smk_display.h"
 #include "spc_player.h"
 #include "types.h"
 
@@ -29,6 +34,7 @@ static const uint8_t kSmkSha256[32] = {
 };
 
 bool g_new_ppu = true;
+extern uint8_t g_ram[0x20000];
 static SDL_mutex *g_audio_mutex;
 static FILE *g_input_record;
 
@@ -112,6 +118,99 @@ static int verify_rom(const uint8_t *rom, size_t size) {
   return memcmp(actual, kSmkSha256, sizeof(actual)) == 0;
 }
 
+static void trim_line(char *text) {
+  size_t length = text ? strlen(text) : 0;
+  while (length && (text[length - 1] == '\r' || text[length - 1] == '\n'))
+    text[--length] = '\0';
+}
+
+static void read_cached_rom(char *path, size_t path_size) {
+  if (!path || path_size == 0) return;
+  path[0] = '\0';
+  FILE *stream = fopen("rom.cfg", "r");
+  if (!stream) return;
+  if (fgets(path, (int)path_size, stream)) trim_line(path);
+  fclose(stream);
+}
+
+static void write_cached_rom(const char *path) {
+  if (!path || !path[0]) return;
+  FILE *stream = fopen("rom.cfg", "w");
+  if (!stream) return;
+  fprintf(stream, "%s\n", path);
+  fclose(stream);
+}
+
+static int resolve_rom_and_mods(int argc, char **argv, char *rom_path,
+                                size_t rom_path_size,
+                                RecompLauncherCSettings *settings) {
+  char initial_rom[1024] = {0};
+  if (argc > 1 && argv[1] && argv[1][0])
+    (void)snesrecomp_abspath(argv[1], initial_rom, sizeof(initial_rom));
+
+  (void)snesrecomp_anchor_to_exe_dir();
+  if (!initial_rom[0]) read_cached_rom(initial_rom, sizeof(initial_rom));
+
+  int mods_ready = snes_mod_runtime_initialize_c(
+      "mods", "super-mario-kart-us",
+      "2ada8919688087be60a6a48cace8f877add60c45d2e5d09e2442faa55be62a49");
+  if (!mods_ready)
+    fprintf(stderr, "SNES mods unavailable: %s\n",
+            snes_mod_runtime_last_error_c());
+
+  memset(settings, 0, sizeof(*settings));
+  settings->window_scale = 3;
+  settings->enable_audio = 1;
+  settings->audio_freq = 32040;
+  settings->volume = 100;
+  settings->player_src[0] = 2;
+  settings->player_src[1] = 2;
+  settings->deadzone[0] = 37;
+  settings->deadzone[1] = 37;
+
+  RecompLauncherCGameInfo game;
+  memset(&game, 0, sizeof(game));
+  launcher_profile_apply("snes", &game);
+  game.name = "Super Mario Kart";
+  game.region = "USA";
+  game.expected_crc = 0xcd80db86u;
+  game.has_expected_crc = 1;
+  game.known_sha256 = &kSmkSha256;
+  game.num_known_sha256 = 1;
+  game.widescreen_supported = 0;
+  game.num_players = 2;
+  game.msu1_supported = 0;
+  game.sram_path = "saves/smk.srm";
+  game.mods = mods_ready ? snes_mod_runtime_launcher_provider_c() : NULL;
+
+  const char *skip_launcher = getenv("SNESRECOMP_NO_LAUNCHER");
+  int action = 2;
+  if (!skip_launcher || !skip_launcher[0] || skip_launcher[0] == '0') {
+    action = recomp_launcher_run_window(
+        "Super Mario Kart Recompiled", settings, &game, ".",
+        initial_rom, rom_path, rom_path_size);
+    if (action == 1) return 0;
+  }
+
+  if (action != 0) {
+    if (!initial_rom[0])
+      snprintf(initial_rom, sizeof(initial_rom), "%s", "smk.sfc");
+    snprintf(rom_path, rom_path_size, "%s", initial_rom);
+  } else {
+    write_cached_rom(rom_path);
+  }
+
+  if (mods_ready) {
+    if (!snes_mod_runtime_commit_c(rom_path)) {
+      fprintf(stderr, "SNES mod plan rejected: %s\n",
+              snes_mod_runtime_last_error_c());
+      return 0;
+    }
+    snes_mod_runtime_activate_plugins_c();
+  }
+  return rom_path[0] != '\0';
+}
+
 static int write_ppm(const char *path, const uint8_t *pixels) {
   if (!path || !path[0]) return 1;
   FILE *stream = fopen(path, "wb");
@@ -192,24 +291,35 @@ static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
   RtlRenderAudio((int16_t *)stream, len / 4, 2);
 }
 
-static SDL_Rect output_rect(SDL_Renderer *renderer) {
+static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
+                          int race_active) {
   int width = 0;
   int height = 0;
   SDL_GetRendererOutputSize(renderer, &width, &height);
-  const double source_aspect = (double)kWidth / (double)kHeight;
-  int draw_width = width;
-  int draw_height = (int)((double)draw_width / source_aspect);
-  if (draw_height > height) {
-    draw_height = height;
-    draw_width = (int)((double)draw_height * source_aspect);
+  SmkDisplayView views[2];
+  int count = SmkDisplayBuildViews(
+      SmkDisplayGetMode(), race_active, width, height, views);
+  for (int i = 0; i < count; i++) {
+    SDL_Rect source = {
+        views[i].source.x, views[i].source.y,
+        views[i].source.w, views[i].source.h,
+    };
+    SDL_Rect destination = {
+        views[i].destination.x, views[i].destination.y,
+        views[i].destination.w, views[i].destination.h,
+    };
+    SDL_RenderCopy(renderer, texture, &source, &destination);
   }
-  SDL_Rect rect = {
-      (width - draw_width) / 2,
-      (height - draw_height) / 2,
-      draw_width,
-      draw_height,
-  };
-  return rect;
+}
+
+static void resize_for_mode(SDL_Window *window, SmkViewportMode mode) {
+  if (!window || (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP))
+    return;
+  if (mode == kSmkViewportDual)
+    SDL_SetWindowSize(window, 1280, 480);
+  else
+    SDL_SetWindowSize(window, 768, 576);
+  SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 }
 
 static void pace_frame(double *next_counter, double frame_counters) {
@@ -232,7 +342,13 @@ static void pace_frame(double *next_counter, double frame_counters) {
 }
 
 int main(int argc, char **argv) {
-  const char *rom_path = argc > 1 ? argv[1] : "smk.sfc";
+  SDL_SetMainReady();
+  char rom_path[1024] = {0};
+  RecompLauncherCSettings launcher_settings;
+  if (!resolve_rom_and_mods(argc, argv, rom_path, sizeof(rom_path),
+                            &launcher_settings))
+    return 1;
+
   size_t rom_size = 0;
   uint8_t *rom = read_rom(rom_path, &rom_size);
   if (!rom || !verify_rom(rom, rom_size)) {
@@ -242,13 +358,13 @@ int main(int argc, char **argv) {
     return 2;
   }
 
-  SDL_SetMainReady();
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
     fprintf(stderr, "SDL initialization failed: %s\n", SDL_GetError());
     free(rom);
     return 3;
   }
-  SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
+  SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,
+              launcher_settings.linear_filter ? "linear" : "nearest");
   g_audio_mutex = SDL_CreateMutex();
   if (!g_audio_mutex) Die("Unable to create the audio mutex");
 
@@ -256,11 +372,17 @@ int main(int argc, char **argv) {
   if (!SnesInit(rom, (int)rom_size)) Die("SNESRecomp rejected the ROM");
   RtlReadSram();
 
+  SmkViewportMode initial_mode =
+      SmkDisplayEffectiveMode(0);
+  int initial_width = initial_mode == kSmkViewportDual ? 1280 : 768;
+  int initial_height = initial_mode == kSmkViewportDual ? 480 : 576;
   SDL_Window *window =
       SDL_CreateWindow("Super Mario Kart", SDL_WINDOWPOS_CENTERED,
-                       SDL_WINDOWPOS_CENTERED, kWidth * 3, kHeight * 3,
+                       SDL_WINDOWPOS_CENTERED, initial_width, initial_height,
                        SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
   if (!window) Die("Unable to create the game window");
+  if (launcher_settings.fullscreen)
+    SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
   SDL_Renderer *renderer =
       SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
   if (!renderer) renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
@@ -283,13 +405,17 @@ int main(int argc, char **argv) {
   SDL_AudioDeviceID audio =
       SDL_OpenAudioDevice(NULL, 0, &wanted, &obtained, 0);
   if (!audio) Die("Unable to open the audio device");
-  SDL_PauseAudioDevice(audio, 0);
+  SDL_PauseAudioDevice(audio, launcher_settings.enable_audio ? 0 : 1);
 
-  SDL_GameController *pad = NULL;
+  SDL_GameController *pads[2] = {NULL, NULL};
   for (int i = 0; i < SDL_NumJoysticks(); i++) {
     if (SDL_IsGameController(i)) {
-      pad = SDL_GameControllerOpen(i);
-      if (pad) break;
+      for (int slot = 0; slot < 2; slot++) {
+        if (!pads[slot] && launcher_settings.player_src[slot] == 2) {
+          pads[slot] = SDL_GameControllerOpen(i);
+          break;
+        }
+      }
     }
   }
 
@@ -307,6 +433,7 @@ int main(int argc, char **argv) {
   const double frame_counters =
       (double)SDL_GetPerformanceFrequency() / 60.098811862;
   double next_frame_counter = (double)SDL_GetPerformanceCounter();
+  SmkViewportMode previous_effective = initial_mode;
   while (running) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
@@ -333,26 +460,58 @@ int main(int argc, char **argv) {
                             : SDL_WINDOW_FULLSCREEN_DESKTOP);
             break;
           }
+          case SDLK_F6: {
+            SmkViewportMode mode =
+                (SmkViewportMode)((SmkDisplayGetMode() + 1) %
+                                  kSmkViewportModeCount);
+            SmkDisplaySetMode(mode);
+            fprintf(stderr, "SMK viewport mode: %s\n",
+                    SmkDisplayModeName(mode));
+            break;
+          }
           default:
             break;
         }
       }
-      if (event.type == SDL_CONTROLLERDEVICEADDED && !pad)
-        pad = SDL_GameControllerOpen(event.cdevice.which);
-      if (event.type == SDL_CONTROLLERDEVICEREMOVED && pad &&
-          event.cdevice.which == SDL_JoystickInstanceID(
-                                     SDL_GameControllerGetJoystick(pad))) {
-        SDL_GameControllerClose(pad);
-        pad = NULL;
+      if (event.type == SDL_CONTROLLERDEVICEADDED) {
+        for (int slot = 0; slot < 2; slot++) {
+          if (!pads[slot] && launcher_settings.player_src[slot] == 2) {
+            pads[slot] = SDL_GameControllerOpen(event.cdevice.which);
+            break;
+          }
+        }
+      }
+      if (event.type == SDL_CONTROLLERDEVICEREMOVED) {
+        for (int slot = 0; slot < 2; slot++) {
+          if (pads[slot] &&
+              event.cdevice.which == SDL_JoystickInstanceID(
+                                         SDL_GameControllerGetJoystick(
+                                             pads[slot]))) {
+            SDL_GameControllerClose(pads[slot]);
+            pads[slot] = NULL;
+          }
+        }
       }
     }
 
     if (!paused) {
-      uint32_t input = keyboard_input() | controller_input(pad);
-      if (g_input_record && input) {
-        fprintf(g_input_record, "%ld:1:%03x\n", frames, input);
+      uint32_t player1 =
+          (launcher_settings.player_src[0] == 1 ? keyboard_input() : 0) |
+          controller_input(pads[0]);
+      uint32_t player2 = controller_input(pads[1]);
+      if (g_input_record && player1) {
+        fprintf(g_input_record, "%ld:1:%03x\n", frames, player1);
         fflush(g_input_record);
       }
+      if (g_input_record && player2) {
+        fprintf(g_input_record, "%ld:2:%03x\n", frames, player2);
+        fflush(g_input_record);
+      }
+      uint32_t active_controllers =
+          ((pads[0] || launcher_settings.player_src[0] == 1) ? 1u : 0u) |
+          (pads[1] ? 2u : 0u);
+      uint32_t input = player1 | (player2 << 12) |
+                       (active_controllers << 30);
       (void)RtlRunFrame(input);
       if (g_fail || !SmkLastLleResult()) {
         extern uint32_t g_interp816_cur_pc;
@@ -372,8 +531,13 @@ int main(int argc, char **argv) {
 
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
-    SDL_Rect destination = output_rect(renderer);
-    SDL_RenderCopy(renderer, texture, NULL, &destination);
+    int race_active = SmkDisplayRaceActive(g_ram, sizeof(g_ram));
+    SmkViewportMode effective = SmkDisplayEffectiveMode(race_active);
+    if (effective != previous_effective) {
+      resize_for_mode(window, effective);
+      previous_effective = effective;
+    }
+    present_views(renderer, texture, race_active);
     SDL_RenderPresent(renderer);
     pace_frame(&next_frame_counter, frame_counters);
 
@@ -390,7 +554,8 @@ int main(int argc, char **argv) {
   RtlWriteSram();
   SDL_PauseAudioDevice(audio, 1);
   SDL_CloseAudioDevice(audio);
-  if (pad) SDL_GameControllerClose(pad);
+  for (int i = 0; i < 2; i++)
+    if (pads[i]) SDL_GameControllerClose(pads[i]);
   SDL_DestroyTexture(texture);
   SDL_DestroyRenderer(renderer);
   SDL_DestroyWindow(window);

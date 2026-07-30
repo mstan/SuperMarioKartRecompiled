@@ -1,0 +1,53 @@
+format_version = 1
+id = "super-mario-kart.enhancement.viewports"
+version = "1.0.0"
+name = "Super Mario Kart Viewports"
+author = "SuperMarioKartRecompiled"
+description = "Presents SMK's stacked gameplay surfaces as full 4:3 viewports without changing emulation state."
+license = "MIT"
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "super-mario-kart-us"
+rom_sha256 = "2ada8919688087be60a6a48cace8f877add60c45d2e5d09e2442faa55be62a49"
+
+[[feature]]
+id = "viewports"
+name = "Full-size gameplay viewports"
+description = "Show the driver and lower gameplay surfaces as separate 4:3 views."
+group = "Display"
+default_enabled = true
+
+[[option]]
+feature = "viewports"
+id = "layout"
+label = "Layout"
+description = "Automatic keeps menus intact and switches to a long dual-view window during races."
+group = "Display"
+type = "choice"
+default = "auto"
+
+[[option.choice]]
+value = "auto"
+label = "Automatic dual 4:3"
+
+[[option.choice]]
+value = "dual"
+label = "Always dual 4:3"
+
+[[option.choice]]
+value = "driver"
+label = "Driver only 4:3"
+
+[[option.choice]]
+value = "lower"
+label = "Lower view only 4:3"
+
+[[option.choice]]
+value = "original"
+label = "Original stacked 4:3"
+
+[[plugin]]
+feature = "viewports"
+id = "super-mario-kart.viewports"

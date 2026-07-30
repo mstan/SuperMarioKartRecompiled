@@ -1,0 +1,6 @@
+[submodule "recomp-ui"]
+	path = recomp-ui
+	url = git@github.com:mstan/recomp-ui.git
+[submodule "snesrecomp"]
+	path = snesrecomp
+	url = git@github.com:mstan/snesrecomp.git
