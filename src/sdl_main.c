@@ -1,6 +1,7 @@
 #include "smk_runtime.h"
 
 #include "common_rtl.h"
+#include "cpu_state.h"
 #include "host_report.h"
 #include "sha256.h"
 #include "snes/snes.h"
@@ -29,6 +30,7 @@ static const uint8_t kSmkSha256[32] = {
 
 bool g_new_ppu = true;
 static SDL_mutex *g_audio_mutex;
+static FILE *g_input_record;
 
 static void spc_initialize(SpcPlayer *player) { (void)player; }
 static void spc_upload(SpcPlayer *player, const uint8_t *data) {
@@ -42,6 +44,7 @@ static SpcPlayer g_sdl_spc_player = {
 SpcPlayer *g_spc_player = &g_sdl_spc_player;
 
 void NORETURN Die(const char *error) {
+  if (g_input_record) fflush(g_input_record);
   fprintf(stderr, "fatal: %s\n", error ? error : "unknown error");
   SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Super Mario Kart",
                            error ? error : "Unknown error", NULL);
@@ -209,6 +212,25 @@ static SDL_Rect output_rect(SDL_Renderer *renderer) {
   return rect;
 }
 
+static void pace_frame(double *next_counter, double frame_counters) {
+  *next_counter += frame_counters;
+  double now = (double)SDL_GetPerformanceCounter();
+  if (now + frame_counters * 4.0 < *next_counter ||
+      now > *next_counter + frame_counters * 4.0) {
+    *next_counter = now;
+    return;
+  }
+  const double frequency = (double)SDL_GetPerformanceFrequency();
+  while (now < *next_counter) {
+    double remaining_ms = (*next_counter - now) * 1000.0 / frequency;
+    if (remaining_ms > 1.5)
+      SDL_Delay((Uint32)(remaining_ms - 0.5));
+    else
+      SDL_Delay(0);
+    now = (double)SDL_GetPerformanceCounter();
+  }
+}
+
 int main(int argc, char **argv) {
   const char *rom_path = argc > 1 ? argv[1] : "smk.sfc";
   size_t rom_size = 0;
@@ -239,8 +261,8 @@ int main(int argc, char **argv) {
                        SDL_WINDOWPOS_CENTERED, kWidth * 3, kHeight * 3,
                        SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
   if (!window) Die("Unable to create the game window");
-  SDL_Renderer *renderer = SDL_CreateRenderer(
-      window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+  SDL_Renderer *renderer =
+      SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
   if (!renderer) renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
   if (!renderer) Die("Unable to create the game renderer");
   SDL_Texture *texture =
@@ -274,9 +296,17 @@ int main(int argc, char **argv) {
   long auto_close_frames = 0;
   const char *auto_close = getenv("SNESRECOMP_AUTOCLOSE_FRAMES");
   if (auto_close) auto_close_frames = strtol(auto_close, NULL, 10);
+  const char *input_record_path = getenv("SNESRECOMP_INPUT_RECORD");
+  if (input_record_path && input_record_path[0]) {
+    g_input_record = fopen(input_record_path, "w");
+    if (!g_input_record) Die("Unable to open the input recording");
+  }
   long frames = 0;
   int paused = 0;
   int running = 1;
+  const double frame_counters =
+      (double)SDL_GetPerformanceFrequency() / 60.098811862;
+  double next_frame_counter = (double)SDL_GetPerformanceCounter();
   while (running) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
@@ -319,8 +349,22 @@ int main(int argc, char **argv) {
 
     if (!paused) {
       uint32_t input = keyboard_input() | controller_input(pad);
+      if (g_input_record && input) {
+        fprintf(g_input_record, "%ld:1:%03x\n", frames, input);
+        fflush(g_input_record);
+      }
       (void)RtlRunFrame(input);
-      if (g_fail || !SmkLastLleResult()) Die("SMK runtime execution failed");
+      if (g_fail || !SmkLastLleResult()) {
+        extern uint32_t g_interp816_cur_pc;
+        fprintf(stderr,
+                "smk_desktop: runtime failure frame=%ld resume=$%06x "
+                "interp=$%06x S=$%04x master=%llu g_fail=%d lle=%d\n",
+                frames, (unsigned)SmkResumePc(),
+                (unsigned)g_interp816_cur_pc, g_cpu.S,
+                (unsigned long long)g_cpu.master_cycles, g_fail,
+                SmkLastLleResult());
+        Die("SMK runtime execution failed");
+      }
       SmkDrawPpuFrame();
       SDL_UpdateTexture(texture, NULL, pixels, kWidth * kBytesPerPixel);
       frames++;
@@ -331,6 +375,7 @@ int main(int argc, char **argv) {
     SDL_Rect destination = output_rect(renderer);
     SDL_RenderCopy(renderer, texture, NULL, &destination);
     SDL_RenderPresent(renderer);
+    pace_frame(&next_frame_counter, frame_counters);
 
     if (auto_close_frames > 0 && frames >= auto_close_frames) running = 0;
   }
@@ -338,6 +383,10 @@ int main(int argc, char **argv) {
   const char *frame_dump = getenv("SNESRECOMP_FRAME_DUMP");
   if (!write_ppm(frame_dump, pixels))
     fprintf(stderr, "Unable to write frame dump: %s\n", frame_dump);
+  if (g_input_record) {
+    fclose(g_input_record);
+    g_input_record = NULL;
+  }
   RtlWriteSram();
   SDL_PauseAudioDevice(audio, 1);
   SDL_CloseAudioDevice(audio);

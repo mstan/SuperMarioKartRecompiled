@@ -33,7 +33,7 @@ typedef struct WavWriter {
   int failed;
 } WavWriter;
 
-static InputEvent g_input_events[128];
+static InputEvent g_input_events[4096];
 static size_t g_input_event_count;
 
 static int wav_write_u16(FILE *stream, uint16_t value) {
@@ -569,7 +569,21 @@ int main(int argc, char **argv) {
                                                audio_samples);
   if (verified && !strict_pass) {
     fprintf(stderr,
-            "smk_native: strict soak failed logic/audio/video thresholds\n");
+            "smk_native: strict soak failed logic/audio/video thresholds "
+            "logic_changes=%llu logic_frozen_max=%llu audio_samples=%u "
+            "audio_active_frames=%llu audio_underruns=%llu "
+            "audio_silent_max=%llu audio_peak=%u video_active_frames=%llu "
+            "video_changes=%llu video_blank_max=%llu "
+            "video_frozen_max=%llu\n",
+            (unsigned long long)stats.logic_changes,
+            (unsigned long long)stats.logic_frozen_max, audio_samples,
+            (unsigned long long)stats.audio_active_frames,
+            (unsigned long long)stats.audio_underruns,
+            (unsigned long long)stats.audio_silent_max, stats.audio_peak,
+            (unsigned long long)stats.video_active_frames,
+            (unsigned long long)stats.video_changes,
+            (unsigned long long)stats.video_blank_max,
+            (unsigned long long)stats.video_frozen_max);
     free(rom);
     return 7;
   }
