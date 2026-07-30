@@ -1,7 +1,8 @@
 #include "smk_display.h"
 
 static SmkViewportMode g_mode = kSmkViewportOriginal;
-static int g_widescreen;
+static SmkAspectMode g_aspect = kSmkAspectNative;
+static int g_secondary_detached;
 
 static SmkDisplayRect fit_aspect(int output_width, int output_height,
                                  int aspect_width, int aspect_height) {
@@ -35,31 +36,64 @@ SmkViewportMode SmkDisplayEffectiveMode(int race_active) {
   return g_mode;
 }
 
-void SmkDisplaySetWidescreen(int enabled) {
-  g_widescreen = enabled != 0;
+void SmkDisplaySetAspect(SmkAspectMode aspect) {
+  if (aspect >= kSmkAspectNative && aspect < kSmkAspectModeCount)
+    g_aspect = aspect;
 }
 
-int SmkDisplayWidescreenEnabled(void) {
-  return g_widescreen;
+SmkAspectMode SmkDisplayGetAspect(void) {
+  return g_aspect;
 }
 
 int SmkDisplayFrameWidth(void) {
-  return g_widescreen ? kSmkWideWidth : kSmkNativeWidth;
+  switch (g_aspect) {
+    case kSmkAspect16x9: return kSmk16x9Width;
+    case kSmkAspect21x9: return kSmk21x9Width;
+    default: return kSmkNativeWidth;
+  }
+}
+
+void SmkDisplaySetSecondaryDetached(int detached) {
+  g_secondary_detached = detached != 0;
+}
+
+int SmkDisplaySecondaryDetached(void) {
+  return g_secondary_detached;
 }
 
 const char *SmkDisplayModeName(SmkViewportMode mode) {
   switch (mode) {
     case kSmkViewportOriginal: return "Original";
     case kSmkViewportAutoDual: return "Automatic dual";
-    case kSmkViewportDual: return "Dual";
     case kSmkViewportDriver: return "Driver";
-    case kSmkViewportLower: return "Lower view";
+    case kSmkViewportDual: return "Dual";
     default: return "Unknown";
   }
 }
 
+const char *SmkDisplayAspectName(SmkAspectMode aspect) {
+  switch (aspect) {
+    case kSmkAspect16x9: return "16:9";
+    case kSmkAspect21x9: return "21:9";
+    default: return "4:3";
+  }
+}
+
+static void aspect_ratio(SmkAspectMode aspect, int *width, int *height) {
+  if (aspect == kSmkAspect16x9) {
+    *width = 16;
+    *height = 9;
+  } else if (aspect == kSmkAspect21x9) {
+    *width = 21;
+    *height = 9;
+  } else {
+    *width = 4;
+    *height = 3;
+  }
+}
+
 int SmkDisplayBuildViews(SmkViewportMode mode, int gameplay_active,
-                         int widescreen,
+                         SmkAspectMode aspect,
                          int output_width, int output_height,
                          SmkDisplayView views[2]) {
   if (!views || output_width <= 0 || output_height <= 0)
@@ -69,16 +103,23 @@ int SmkDisplayBuildViews(SmkViewportMode mode, int gameplay_active,
       mode == kSmkViewportAutoDual
           ? (gameplay_active ? kSmkViewportDual : kSmkViewportOriginal)
           : mode;
-  int wide_gameplay = widescreen && gameplay_active;
-  int source_width = wide_gameplay ? kSmkWideWidth : kSmkNativeWidth;
+  int wide_gameplay = aspect != kSmkAspectNative && gameplay_active;
+  int frame_width =
+      aspect == kSmkAspect21x9
+          ? kSmk21x9Width
+          : (aspect == kSmkAspect16x9 ? kSmk16x9Width : kSmkNativeWidth);
+  int source_width = wide_gameplay ? frame_width : kSmkNativeWidth;
   int source_x =
-      wide_gameplay ? 0 : (widescreen ? (kSmkWideWidth - kSmkNativeWidth) / 2
-                                     : 0);
+      wide_gameplay ? 0 : (frame_width - kSmkNativeWidth) / 2;
 
   if (effective == kSmkViewportDual) {
+    int aspect_width;
+    int aspect_height;
+    aspect_ratio(wide_gameplay ? aspect : kSmkAspectNative,
+                 &aspect_width, &aspect_height);
     SmkDisplayRect canvas =
         fit_aspect(output_width, output_height,
-                   wide_gameplay ? 32 : 8, wide_gameplay ? 9 : 3);
+                   aspect_width * 2, aspect_height);
     int left_width = canvas.w / 2;
     views[0].source =
         (SmkDisplayRect){source_x, 0, source_width, kSmkViewportHeight};
@@ -93,23 +134,54 @@ int SmkDisplayBuildViews(SmkViewportMode mode, int gameplay_active,
     return 2;
   }
 
+  int aspect_width;
+  int aspect_height;
+  aspect_ratio(
+      wide_gameplay && effective != kSmkViewportOriginal
+          ? aspect
+          : kSmkAspectNative,
+      &aspect_width, &aspect_height);
   views[0].destination =
-      fit_aspect(output_width, output_height,
-                 wide_gameplay && effective != kSmkViewportOriginal ? 16 : 4,
-                 wide_gameplay && effective != kSmkViewportOriginal ? 9 : 3);
+      fit_aspect(output_width, output_height, aspect_width, aspect_height);
   if (effective == kSmkViewportDriver) {
     views[0].source =
         (SmkDisplayRect){source_x, 0, source_width, kSmkViewportHeight};
-  } else if (effective == kSmkViewportLower) {
-    views[0].source =
-        (SmkDisplayRect){source_x, kSmkViewportHeight,
-                         source_width, kSmkViewportHeight};
   } else {
-    int original_x =
-        widescreen ? (kSmkWideWidth - kSmkNativeWidth) / 2 : 0;
+    int original_x = (frame_width - kSmkNativeWidth) / 2;
     views[0].source =
         (SmkDisplayRect){original_x, 0, kSmkNativeWidth, kSmkFrameHeight};
   }
+  return 1;
+}
+
+int SmkDisplayBuildSurfaceView(int lower_surface, int gameplay_active,
+                               SmkAspectMode aspect,
+                               int output_width, int output_height,
+                               SmkDisplayView *view) {
+  if (!view || output_width <= 0 || output_height <= 0)
+    return 0;
+
+  int wide_gameplay = gameplay_active && aspect != kSmkAspectNative;
+  int source_width =
+      wide_gameplay
+          ? (aspect == kSmkAspect21x9 ? kSmk21x9Width : kSmk16x9Width)
+          : kSmkNativeWidth;
+  int frame_width =
+      aspect == kSmkAspect21x9
+          ? kSmk21x9Width
+          : (aspect == kSmkAspect16x9 ? kSmk16x9Width : kSmkNativeWidth);
+  int aspect_width;
+  int aspect_height;
+  aspect_ratio(
+      wide_gameplay ? aspect : kSmkAspectNative,
+      &aspect_width, &aspect_height);
+  view->source =
+      (SmkDisplayRect){wide_gameplay ? 0
+                                    : (frame_width - kSmkNativeWidth) / 2,
+                       lower_surface ? kSmkViewportHeight : 0,
+                       source_width, kSmkViewportHeight};
+  view->destination =
+      fit_aspect(output_width, output_height, aspect_width, aspect_height);
   return 1;
 }
 

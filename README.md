@@ -51,15 +51,16 @@ After regeneration creates `src/gen/*.c`:
 ```
 
 The desktop build opens the shared recomp-ui launcher, verifies the selected
-ROM, and exposes the preloaded Mods catalog. The viewport mod can preserve the
-original stacked screen, automatically switch to two side-by-side gameplay
-views, keep both views active at all times, or isolate either half. The separate
-Expanded 16:9 feature renders 43 real additional PPU columns on each side; it
-does not stretch the native picture. Menus and the Original stacked layout
-remain at their native 4:3 width. In one-player races the lower view remains
-SMK's centered native map/rear-view surface; press the SNES X button to switch
-between them. In two-player races both independent cameras render at 16:9 when
-Expanded 16:9 is enabled.
+ROM, and exposes the preloaded Mods catalog. The viewport feature can preserve
+the original stacked screen, automatically switch to two full-size gameplay
+views, or show only the driver view. Its secondary-surface option can keep the
+second view attached or place it in a separate movable window. The independent
+Expanded widescreen feature renders real additional PPU columns for 16:9 or
+21:9; it does not stretch the native picture. Menus and the Original stacked
+layout remain at their native 4:3 width. In one-player races the lower view
+remains SMK's map/rear-view surface; press the SNES X button to switch between
+them. In two-player races both independent cameras use the selected aspect
+ratio.
 
 The SDL desktop build accepts two game controllers. Arrow keys move player 1;
 `Z`/`X` are B/A; `A`/`S` are Y/X; `Q`/`W` are L/R; `Enter` is Start; right
@@ -72,8 +73,9 @@ interpreter fallback for uncovered entries. It verifies the clean ROM hash,
 drives NMI/IRQ and PPU/HDMA at finite frame boundaries, preserves its
 continuation in savestates, and uses firmware-free DSP-1 HLE unless a firmware
 image is found. Set `SNESRECOMP_FRAME_DUMP` to write the final PPM. The default
-is 256x224; set `SNESRECOMP_WIDESCREEN=1` for a 342x224 expanded capture.
-Generated C is derived from copyrighted ROM data and is ignored by git.
+is 256x224; set `SNESRECOMP_WIDESCREEN=1` for a 342x224 16:9 capture or
+`SNESRECOMP_WIDESCREEN=21:9` for a 448x224 capture. Generated C is derived from
+copyrighted ROM data and is ignored by git.
 
 Deterministic input uses the same `start:duration:hex-mask` format as snesref:
 

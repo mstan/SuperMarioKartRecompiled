@@ -1,4 +1,5 @@
 #include "smk_runtime.h"
+#include "smk_display.h"
 
 #include "common_cpu_infra.h"
 #include "common_rtl.h"
@@ -461,11 +462,23 @@ int main(int argc, char **argv) {
     kMaximumAudioFrames = 534,
   };
   const char *wide_env = getenv("SNESRECOMP_WIDESCREEN");
-  int widescreen = wide_env && wide_env[0] == '1';
-  int frame_width = widescreen ? 342 : 256;
-  static uint8_t pixels[342 * kHeight * kBytesPerPixel];
+  SmkAspectMode aspect = kSmkAspectNative;
+  if (wide_env && wide_env[0]) {
+    aspect =
+        strcmp(wide_env, "21:9") == 0 || strcmp(wide_env, "21_9") == 0
+            ? kSmkAspect21x9
+            : kSmkAspect16x9;
+  }
+  int frame_width =
+      aspect == kSmkAspect21x9
+          ? kSmk21x9Width
+          : (aspect == kSmkAspect16x9 ? kSmk16x9Width : kSmkNativeWidth);
+  static uint8_t
+      pixels[kSmkMaximumWidth * kHeight * kBytesPerPixel];
   int16_t audio[kMaximumAudioFrames * 2];
-  SmkConfigureWidescreen(widescreen, widescreen ? 43 : 0);
+  SmkConfigureWidescreen(
+      aspect != kSmkAspectNative,
+      (frame_width - kSmkNativeWidth) / 2);
   SmkBeginDrawing(pixels, (size_t)frame_width * kBytesPerPixel);
   double audio_accumulator = 0.0;
   int audio_primed = 0;

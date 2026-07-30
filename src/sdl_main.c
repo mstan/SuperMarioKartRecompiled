@@ -298,7 +298,7 @@ static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
   SmkDisplayView views[2];
   int count = SmkDisplayBuildViews(
       SmkDisplayGetMode(), gameplay_active,
-      SmkDisplayWidescreenEnabled(), width, height, views);
+      SmkDisplayGetAspect(), width, height, views);
   for (int i = 0; i < count; i++) {
     SDL_Rect source = {
         views[i].source.x, views[i].source.y,
@@ -312,20 +312,96 @@ static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
   }
 }
 
+static void present_surface(SDL_Renderer *renderer, SDL_Texture *texture,
+                            int lower_surface, int gameplay_active) {
+  int width = 0;
+  int height = 0;
+  SDL_GetRendererOutputSize(renderer, &width, &height);
+  SmkDisplayView view;
+  if (!SmkDisplayBuildSurfaceView(
+          lower_surface, gameplay_active, SmkDisplayGetAspect(),
+          width, height, &view))
+    return;
+  SDL_Rect source = {
+      view.source.x, view.source.y, view.source.w, view.source.h,
+  };
+  SDL_Rect destination = {
+      view.destination.x, view.destination.y,
+      view.destination.w, view.destination.h,
+  };
+  SDL_RenderCopy(renderer, texture, &source, &destination);
+}
+
+static void single_window_size(SmkAspectMode aspect,
+                               int *width, int *height) {
+  if (aspect == kSmkAspect21x9) {
+    *width = 1260;
+    *height = 540;
+  } else if (aspect == kSmkAspect16x9) {
+    *width = 960;
+    *height = 540;
+  } else {
+    *width = 768;
+    *height = 576;
+  }
+}
+
 static void resize_for_mode(SDL_Window *window, SmkViewportMode mode,
-                            int wide_gameplay) {
+                            int gameplay_active) {
   if (!window || (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP))
     return;
+  SmkAspectMode aspect =
+      gameplay_active ? SmkDisplayGetAspect() : kSmkAspectNative;
   if (mode == kSmkViewportDual) {
-    SDL_SetWindowSize(window, wide_gameplay ? 1536 : 1280,
-                      wide_gameplay ? 432 : 480);
-  } else if (wide_gameplay &&
-             (mode == kSmkViewportDriver || mode == kSmkViewportLower)) {
-    SDL_SetWindowSize(window, 960, 540);
+    if (aspect == kSmkAspect21x9)
+      SDL_SetWindowSize(window, 1792, 384);
+    else if (aspect == kSmkAspect16x9)
+      SDL_SetWindowSize(window, 1536, 432);
+    else
+      SDL_SetWindowSize(window, 1280, 480);
+  } else if (mode == kSmkViewportDriver && gameplay_active) {
+    int width;
+    int height;
+    single_window_size(aspect, &width, &height);
+    SDL_SetWindowSize(window, width, height);
   } else {
     SDL_SetWindowSize(window, 768, 576);
   }
   SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+}
+
+static void arrange_detached_windows(SDL_Window *primary,
+                                     SDL_Window *secondary,
+                                     SmkAspectMode aspect) {
+  if (!primary || !secondary ||
+      (SDL_GetWindowFlags(primary) & SDL_WINDOW_FULLSCREEN_DESKTOP))
+    return;
+
+  SDL_Rect bounds;
+  int display = SDL_GetWindowDisplayIndex(primary);
+  if (display < 0 || SDL_GetDisplayUsableBounds(display, &bounds) != 0)
+    return;
+
+  int width;
+  int height;
+  single_window_size(aspect, &width, &height);
+  int maximum_width = (bounds.w - 36) / 2;
+  int maximum_height = bounds.h - 72;
+  if (width > maximum_width) {
+    height = height * maximum_width / width;
+    width = maximum_width;
+  }
+  if (height > maximum_height) {
+    width = width * maximum_height / height;
+    height = maximum_height;
+  }
+
+  int y = bounds.y + (bounds.h - height) / 2;
+  SDL_SetWindowSize(primary, width, height);
+  SDL_SetWindowSize(secondary, width, height);
+  SDL_SetWindowPosition(primary, bounds.x + 12, y);
+  SDL_SetWindowPosition(
+      secondary, bounds.x + bounds.w - width - 12, y);
 }
 
 static void pace_frame(double *next_counter, double frame_counters) {
@@ -399,10 +475,37 @@ int main(int argc, char **argv) {
                         SmkDisplayFrameWidth(), kSmkFrameHeight);
   if (!texture) Die("Unable to create the game texture");
 
-  static uint8_t pixels[kSmkWideWidth * kSmkFrameHeight * kBytesPerPixel];
+  SDL_Window *secondary_window = NULL;
+  SDL_Renderer *secondary_renderer = NULL;
+  SDL_Texture *secondary_texture = NULL;
+  if (SmkDisplaySecondaryDetached()) {
+    secondary_window =
+        SDL_CreateWindow("Super Mario Kart - Secondary View",
+                         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                         768, 576,
+                         SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
+                             SDL_WINDOW_HIDDEN);
+    if (!secondary_window) Die("Unable to create the secondary window");
+    secondary_renderer =
+        SDL_CreateRenderer(secondary_window, -1, SDL_RENDERER_ACCELERATED);
+    if (!secondary_renderer)
+      secondary_renderer =
+          SDL_CreateRenderer(secondary_window, -1, SDL_RENDERER_SOFTWARE);
+    if (!secondary_renderer)
+      Die("Unable to create the secondary renderer");
+    secondary_texture =
+        SDL_CreateTexture(secondary_renderer, SDL_PIXELFORMAT_ARGB8888,
+                          SDL_TEXTUREACCESS_STREAMING,
+                          SmkDisplayFrameWidth(), kSmkFrameHeight);
+    if (!secondary_texture) Die("Unable to create the secondary texture");
+  }
+
+  static uint8_t
+      pixels[kSmkMaximumWidth * kSmkFrameHeight * kBytesPerPixel];
   const int frame_width = SmkDisplayFrameWidth();
+  const SmkAspectMode aspect = SmkDisplayGetAspect();
   SmkConfigureWidescreen(
-      SmkDisplayWidescreenEnabled(),
+      aspect != kSmkAspectNative,
       (frame_width - kSmkNativeWidth) / 2);
   SmkBeginDrawing(pixels, (size_t)frame_width * kBytesPerPixel);
 
@@ -445,11 +548,24 @@ int main(int argc, char **argv) {
       (double)SDL_GetPerformanceFrequency() / 60.098811862;
   double next_frame_counter = (double)SDL_GetPerformanceCounter();
   SmkViewportMode previous_effective = initial_mode;
-  int previous_wide_gameplay = 0;
+  int previous_gameplay_active = 0;
+  int previous_detached_active = 0;
+  int secondary_user_hidden = 0;
   while (running) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
       if (event.type == SDL_QUIT) running = 0;
+      if (event.type == SDL_WINDOWEVENT &&
+          event.window.event == SDL_WINDOWEVENT_CLOSE) {
+        Uint32 secondary_id =
+            secondary_window ? SDL_GetWindowID(secondary_window) : 0;
+        if (secondary_id && event.window.windowID == secondary_id) {
+          secondary_user_hidden = 1;
+          SDL_HideWindow(secondary_window);
+        } else {
+          running = 0;
+        }
+      }
       if (event.type == SDL_KEYDOWN && !event.key.repeat) {
         switch (event.key.keysym.sym) {
           case SDLK_ESCAPE:
@@ -539,24 +655,57 @@ int main(int argc, char **argv) {
       SmkDrawPpuFrame();
       SDL_UpdateTexture(texture, NULL, pixels,
                         frame_width * kBytesPerPixel);
+      if (secondary_texture) {
+        SDL_UpdateTexture(secondary_texture, NULL, pixels,
+                          frame_width * kBytesPerPixel);
+      }
       frames++;
+    }
+
+    int gameplay_active = SmkGameplayActive();
+    SmkViewportMode effective =
+        SmkDisplayEffectiveMode(gameplay_active);
+    int detached_layout =
+        secondary_window && gameplay_active &&
+        effective == kSmkViewportDual;
+    int detached_active =
+        detached_layout && !secondary_user_hidden;
+    if (effective != previous_effective ||
+        gameplay_active != previous_gameplay_active ||
+        detached_active != previous_detached_active) {
+      resize_for_mode(
+          window,
+          detached_layout ? kSmkViewportDriver : effective,
+          gameplay_active);
+      if (secondary_window) {
+        if (detached_active) {
+          arrange_detached_windows(window, secondary_window, aspect);
+          SDL_ShowWindow(secondary_window);
+          SDL_RaiseWindow(window);
+        } else {
+          SDL_HideWindow(secondary_window);
+        }
+      }
+      previous_effective = effective;
+      previous_gameplay_active = gameplay_active;
+      previous_detached_active = detached_active;
     }
 
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
-    int gameplay_active = SmkGameplayActive();
-    int wide_gameplay =
-        gameplay_active && SmkDisplayWidescreenEnabled();
-    SmkViewportMode effective =
-        SmkDisplayEffectiveMode(gameplay_active);
-    if (effective != previous_effective ||
-        wide_gameplay != previous_wide_gameplay) {
-      resize_for_mode(window, effective, wide_gameplay);
-      previous_effective = effective;
-      previous_wide_gameplay = wide_gameplay;
-    }
-    present_views(renderer, texture, gameplay_active);
+    if (detached_layout)
+      present_surface(renderer, texture, 0, gameplay_active);
+    else
+      present_views(renderer, texture, gameplay_active);
     SDL_RenderPresent(renderer);
+
+    if (detached_active) {
+      SDL_SetRenderDrawColor(secondary_renderer, 0, 0, 0, 255);
+      SDL_RenderClear(secondary_renderer);
+      present_surface(
+          secondary_renderer, secondary_texture, 1, gameplay_active);
+      SDL_RenderPresent(secondary_renderer);
+    }
     pace_frame(&next_frame_counter, frame_counters);
 
     if (auto_close_frames > 0 && frames >= auto_close_frames) running = 0;
@@ -574,6 +723,9 @@ int main(int argc, char **argv) {
   SDL_CloseAudioDevice(audio);
   for (int i = 0; i < 2; i++)
     if (pads[i]) SDL_GameControllerClose(pads[i]);
+  SDL_DestroyTexture(secondary_texture);
+  SDL_DestroyRenderer(secondary_renderer);
+  SDL_DestroyWindow(secondary_window);
   SDL_DestroyTexture(texture);
   SDL_DestroyRenderer(renderer);
   SDL_DestroyWindow(window);

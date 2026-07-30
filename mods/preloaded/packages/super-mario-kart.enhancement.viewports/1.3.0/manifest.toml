@@ -1,9 +1,9 @@
 format_version = 1
 id = "super-mario-kart.enhancement.viewports"
-version = "1.2.0"
+version = "1.3.0"
 name = "Super Mario Kart Display"
 author = "SuperMarioKartRecompiled"
-description = "Controls gameplay viewport layout and true Mode 7 widescreen independently."
+description = "Controls gameplay viewport layout, detachable output, and true Mode 7 widescreen."
 license = "MIT"
 resolver = "declarative"
 save_compatibility = "shared"
@@ -15,7 +15,7 @@ rom_sha256 = "2ada8919688087be60a6a48cace8f877add60c45d2e5d09e2442faa55be62a49"
 [[feature]]
 id = "viewports"
 name = "Gameplay viewports"
-description = "Show the driver and lower gameplay surfaces as separate full-size views."
+description = "Show gameplay surfaces at full size in one or two windows."
 group = "Display"
 default_enabled = true
 
@@ -23,7 +23,7 @@ default_enabled = true
 feature = "viewports"
 id = "layout"
 label = "Layout"
-description = "Automatic keeps menus intact and switches to a long dual-view window during races."
+description = "Automatic shows both gameplay surfaces; Driver only hides the secondary surface."
 group = "Display"
 type = "choice"
 default = "auto"
@@ -33,27 +33,53 @@ value = "auto"
 label = "Automatic dual"
 
 [[option.choice]]
-value = "dual"
-label = "Always dual"
-
-[[option.choice]]
 value = "driver"
 label = "Driver only"
-
-[[option.choice]]
-value = "lower"
-label = "Lower view only"
 
 [[option.choice]]
 value = "original"
 label = "Original stacked 4:3"
 
+[[option]]
+feature = "viewports"
+id = "secondary"
+label = "Secondary surface"
+description = "Attach the secondary surface beside the driver or place it in a movable window."
+group = "Display"
+type = "choice"
+default = "attached"
+
+[[option.choice]]
+value = "attached"
+label = "Attached"
+
+[[option.choice]]
+value = "detached"
+label = "Detached window"
+
 [[feature]]
 id = "widescreen"
-name = "Expanded 16:9"
+name = "Expanded widescreen"
 description = "Render real additional Mode 7 columns for each full-size gameplay viewport."
 group = "Display"
 default_enabled = true
+
+[[option]]
+feature = "widescreen"
+id = "aspect"
+label = "Aspect ratio"
+description = "Choose the horizontal Mode 7 render extent."
+group = "Display"
+type = "choice"
+default = "16_9"
+
+[[option.choice]]
+value = "16_9"
+label = "16:9"
+
+[[option.choice]]
+value = "21_9"
+label = "21:9"
 
 [[plugin]]
 feature = "viewports"
