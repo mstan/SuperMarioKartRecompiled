@@ -81,6 +81,25 @@ changes as JSONL, `SNESRECOMP_WRAM_DUMP` writes final full WRAM, and the
 `SNESRECOMP_FRAME_DUMP_TO`, and `SNESRECOMP_FRAME_DUMP_STEP` variables select
 raw 256x224 BGRX frame captures.
 
+`SNESRECOMP_WAV` records the exact stereo 16-bit, 32,040 Hz stream consumed by
+the headless frontend, including startup silence. Compare deterministic native
+captures with:
+
+```powershell
+py -3 .\tools\compare_audio_waveforms.py native-hle.wav native-lle.wav `
+  --json audio-comparison.json
+```
+
+Captured native frames can be compared with matching snesref raw frame dumps.
+The comparator searches a small reference-frame neighborhood to accommodate
+known frontend phase differences and can write a labeled contact sheet:
+
+```powershell
+py -3 .\tools\compare_video_frames.py hle-frames lle-frames snesref-frames `
+  --frames 2800 3000 3200 3400 3500 `
+  --json video-comparison.json --contact-sheet video-contact.png
+```
+
 `SNESRECOMP_ALLOW_UNVERIFIED_ROM=1` exists only for private diagnostics against
 a derivative generated from that same image. Such a run always reports
 `verified=0` and cannot satisfy the clean-ROM gate.

@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum {
@@ -33,11 +34,25 @@ static uint64_t s_next_frame_master;
 static unsigned s_host_frames;
 static int s_last_lle_result = 1;
 static uint8_t s_frame_hdmaen;
+static DmaChannel s_frame_dma_channels[8];
 static uint8_t s_frame_ppu_start[PPU_SAVESTATE_REGS_SIZE];
 static uint16_t s_frame_oam_start[0x100];
 static uint8_t s_frame_high_oam_start[0x20];
 static SmkIrqPpuEvent s_irq_events[kMaximumIrqEventsPerFrame];
 static uint8_t s_irq_event_count;
+static SmkIrqPpuEvent s_race_irq_events[4];
+static uint8_t s_race_irq_valid;
+
+static bool raster_trace_enabled(void) {
+  static bool initialized;
+  static bool enabled;
+  if (!initialized) {
+    const char *value = getenv("SNESRECOMP_RASTER_TRACE");
+    enabled = value && value[0] == '1';
+    initialized = true;
+  }
+  return enabled;
+}
 
 typedef struct SmkHostSnapshot {
   CpuState cpu;
@@ -55,10 +70,13 @@ typedef struct SmkHostSnapshot {
   uint8_t frame_hdmaen;
   uint8_t memsel;
   uint8_t irq_event_count;
+  uint8_t race_irq_valid;
+  DmaChannel frame_dma_channels[8];
   uint8_t frame_ppu_start[PPU_SAVESTATE_REGS_SIZE];
   uint16_t frame_oam_start[0x100];
   uint8_t frame_high_oam_start[0x20];
   SmkIrqPpuEvent irq_events[kMaximumIrqEventsPerFrame];
+  SmkIrqPpuEvent race_irq_events[4];
 } SmkHostSnapshot;
 
 static uint32_t read_vector(uint16_t address) {
@@ -96,6 +114,14 @@ static int run_irq(uint64_t deadline) {
     memcpy(event->high_oam, g_ppu->highOam, sizeof(event->high_oam));
     for (size_t i = 0; i < sizeof(event->changed); i++)
       event->changed[i] = (uint8_t)(before[i] != event->after[i]);
+    static const uint16_t race_lines[4] = {107, 114, 211, 219};
+    for (uint8_t i = 0; i < 4; i++) {
+      if (irq_line == race_lines[i]) {
+        s_race_irq_events[i] = *event;
+        s_race_irq_valid |= (uint8_t)(1u << i);
+        break;
+      }
+    }
   }
   return result;
 }
@@ -124,6 +150,8 @@ static void run_one_frame(void) {
     s_frame_hdmaen = g_snesrecomp_last_hdmaen;
   }
   memcpy(s_frame_ppu_start, g_ppu, sizeof(s_frame_ppu_start));
+  memcpy(s_frame_dma_channels, g_dma->channel,
+         sizeof(s_frame_dma_channels));
   memcpy(s_frame_oam_start, g_ppu->oam, sizeof(s_frame_oam_start));
   memcpy(s_frame_high_oam_start, g_ppu->highOam,
          sizeof(s_frame_high_oam_start));
@@ -187,29 +215,75 @@ void SmkBeginDrawing(uint8_t *pixels, size_t pitch) {
 void SmkDrawPpuFrame(void) {
   SimpleHdma channels[8];
   bool active[8] = {false};
+  SmkIrqPpuEvent assembled_events[4];
+  const SmkIrqPpuEvent *irq_events = s_irq_events;
+  uint8_t irq_event_count = s_irq_event_count;
   uint8_t cpu_ppu_registers[PPU_SAVESTATE_REGS_SIZE];
   uint16_t cpu_oam[0x100];
   uint8_t cpu_high_oam[0x20];
+  DmaChannel cpu_dma_channels[8];
   uint8_t post_wrap_event = 0;
   bool crossed_vblank = false;
 
   memcpy(cpu_ppu_registers, g_ppu, sizeof(cpu_ppu_registers));
   memcpy(cpu_oam, g_ppu->oam, sizeof(cpu_oam));
   memcpy(cpu_high_oam, g_ppu->highOam, sizeof(cpu_high_oam));
+  memcpy(cpu_dma_channels, g_dma->channel, sizeof(cpu_dma_channels));
+  if (raster_trace_enabled()) {
+    fprintf(stderr, "[smk-raster] frame=%u hdma=%02x events=%u",
+            s_host_frames ? s_host_frames - 1u : 0u, s_frame_hdmaen,
+            s_irq_event_count);
+    for (uint8_t i = 0; i < s_irq_event_count; i++) {
+      unsigned changed = 0;
+      for (size_t j = 0; j < sizeof(s_irq_events[i].changed); j++)
+        changed += s_irq_events[i].changed[j] != 0;
+      const SmkIrqPpuEvent *event = &s_irq_events[i];
+      int16_t matrix[8];
+      memcpy(matrix, event->after + offsetof(Ppu, m7matrix),
+             sizeof(matrix));
+      fprintf(stderr,
+              " line%u=%u/%u/i%02x/m%02x"
+              "/m7=%04x,%04x,%04x,%04x,%04x,%04x,%04x,%04x",
+              i, event->line, changed, event->after[offsetof(Ppu, inidisp)],
+              event->after[offsetof(Ppu, bgmode)],
+              (uint16_t)matrix[0], (uint16_t)matrix[1],
+              (uint16_t)matrix[2], (uint16_t)matrix[3],
+              (uint16_t)matrix[4], (uint16_t)matrix[5],
+              (uint16_t)matrix[6], (uint16_t)matrix[7]);
+    }
+    fputc('\n', stderr);
+  }
+  bool have_line_107 = false;
+  bool have_line_114 = false;
+  for (uint8_t i = 0; i < irq_event_count; i++) {
+    have_line_107 |= irq_events[i].line == 107;
+    have_line_114 |= irq_events[i].line == 114;
+  }
+  if (s_frame_hdmaen == 0xfe && (!have_line_107 || !have_line_114) &&
+      s_race_irq_valid == 0x0f) {
+    static const uint8_t order[4] = {2, 3, 0, 1};
+    for (uint8_t i = 0; i < 4; i++)
+      assembled_events[i] = s_race_irq_events[order[i]];
+    assembled_events[3].changed[offsetof(Ppu, inidisp)] = 1;
+    irq_events = assembled_events;
+    irq_event_count = 4;
+  }
   memcpy(g_ppu, s_frame_ppu_start, sizeof(s_frame_ppu_start));
   memcpy(g_ppu->oam, s_frame_oam_start, sizeof(s_frame_oam_start));
   memcpy(g_ppu->highOam, s_frame_high_oam_start,
          sizeof(s_frame_high_oam_start));
+  memcpy(g_dma->channel, s_frame_dma_channels,
+         sizeof(s_frame_dma_channels));
   /* The CPU interval begins late in the frame and wraps through VBlank.
    * SMK's final pre-wrap IRQ uploads the race OAM used from scanline zero. */
-  for (uint8_t i = 1; i < s_irq_event_count; i++) {
-    if (s_irq_events[i].line < s_irq_events[i - 1].line) {
+  for (uint8_t i = 1; i < irq_event_count; i++) {
+    if (irq_events[i].line < irq_events[i - 1].line) {
       post_wrap_event = i;
       crossed_vblank = true;
-      memcpy(g_ppu->oam, s_irq_events[i - 1].oam,
-             sizeof(s_irq_events[i - 1].oam));
-      memcpy(g_ppu->highOam, s_irq_events[i - 1].high_oam,
-             sizeof(s_irq_events[i - 1].high_oam));
+      memcpy(g_ppu->oam, irq_events[i - 1].oam,
+             sizeof(irq_events[i - 1].oam));
+      memcpy(g_ppu->highOam, irq_events[i - 1].high_oam,
+             sizeof(irq_events[i - 1].high_oam));
       break;
     }
   }
@@ -221,9 +295,9 @@ void SmkDrawPpuFrame(void) {
   }
 
   for (int line = 0; line <= 224; line++) {
-    for (uint8_t event_index = 0; event_index < s_irq_event_count;
+    for (uint8_t event_index = 0; event_index < irq_event_count;
          event_index++) {
-      const SmkIrqPpuEvent *event = &s_irq_events[event_index];
+      const SmkIrqPpuEvent *event = &irq_events[event_index];
       const size_t inidisp_offset = offsetof(Ppu, inidisp);
       uint16_t replay_line = (uint16_t)(event->line + 1u);
       /* Forced blank affects the active line; unblank resumes rendering on
@@ -258,6 +332,7 @@ void SmkDrawPpuFrame(void) {
   memcpy(g_ppu, cpu_ppu_registers, sizeof(cpu_ppu_registers));
   memcpy(g_ppu->oam, cpu_oam, sizeof(cpu_oam));
   memcpy(g_ppu->highOam, cpu_high_oam, sizeof(cpu_high_oam));
+  memcpy(g_dma->channel, cpu_dma_channels, sizeof(cpu_dma_channels));
 }
 
 static void save_extra(SaveLoadInfo *sli) {
@@ -279,6 +354,9 @@ static void save_extra(SaveLoadInfo *sli) {
   snapshot.frame_hdmaen = s_frame_hdmaen;
   snapshot.memsel = g_memsel;
   snapshot.irq_event_count = s_irq_event_count;
+  snapshot.race_irq_valid = s_race_irq_valid;
+  memcpy(snapshot.frame_dma_channels, s_frame_dma_channels,
+         sizeof(snapshot.frame_dma_channels));
   memcpy(snapshot.frame_ppu_start, s_frame_ppu_start,
          sizeof(snapshot.frame_ppu_start));
   memcpy(snapshot.frame_oam_start, s_frame_oam_start,
@@ -286,6 +364,8 @@ static void save_extra(SaveLoadInfo *sli) {
   memcpy(snapshot.frame_high_oam_start, s_frame_high_oam_start,
          sizeof(snapshot.frame_high_oam_start));
   memcpy(snapshot.irq_events, s_irq_events, sizeof(snapshot.irq_events));
+  memcpy(snapshot.race_irq_events, s_race_irq_events,
+         sizeof(snapshot.race_irq_events));
   sli->func(sli, &snapshot, sizeof(snapshot));
 }
 
@@ -312,6 +392,9 @@ static void load_extra(SaveLoadInfo *sli, uint32_t version) {
       snapshot.irq_event_count <= kMaximumIrqEventsPerFrame
           ? snapshot.irq_event_count
           : kMaximumIrqEventsPerFrame;
+  s_race_irq_valid = snapshot.race_irq_valid & 0x0f;
+  memcpy(s_frame_dma_channels, snapshot.frame_dma_channels,
+         sizeof(s_frame_dma_channels));
   memcpy(s_frame_ppu_start, snapshot.frame_ppu_start,
          sizeof(s_frame_ppu_start));
   memcpy(s_frame_oam_start, snapshot.frame_oam_start,
@@ -319,6 +402,8 @@ static void load_extra(SaveLoadInfo *sli, uint32_t version) {
   memcpy(s_frame_high_oam_start, snapshot.frame_high_oam_start,
          sizeof(s_frame_high_oam_start));
   memcpy(s_irq_events, snapshot.irq_events, sizeof(s_irq_events));
+  memcpy(s_race_irq_events, snapshot.race_irq_events,
+         sizeof(s_race_irq_events));
 }
 
 static void state_loaded(uint32_t version) {
@@ -337,6 +422,9 @@ static void session_reset(void) {
   s_last_lle_result = 1;
   s_frame_hdmaen = 0;
   s_irq_event_count = 0;
+  s_race_irq_valid = 0;
+  memset(s_frame_dma_channels, 0, sizeof(s_frame_dma_channels));
+  memset(s_race_irq_events, 0, sizeof(s_race_irq_events));
 }
 
 static const RtlGameInfo kSmkGameInfo = {

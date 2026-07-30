@@ -27,8 +27,82 @@ typedef struct InputEvent {
   uint16_t mask;
 } InputEvent;
 
+typedef struct WavWriter {
+  FILE *stream;
+  uint64_t data_bytes;
+  int failed;
+} WavWriter;
+
 static InputEvent g_input_events[128];
 static size_t g_input_event_count;
+
+static int wav_write_u16(FILE *stream, uint16_t value) {
+  uint8_t bytes[2] = {
+      (uint8_t)value,
+      (uint8_t)(value >> 8),
+  };
+  return fwrite(bytes, 1, sizeof(bytes), stream) == sizeof(bytes);
+}
+
+static int wav_write_u32(FILE *stream, uint32_t value) {
+  uint8_t bytes[4] = {
+      (uint8_t)value,
+      (uint8_t)(value >> 8),
+      (uint8_t)(value >> 16),
+      (uint8_t)(value >> 24),
+  };
+  return fwrite(bytes, 1, sizeof(bytes), stream) == sizeof(bytes);
+}
+
+static int wav_open(WavWriter *writer, const char *path) {
+  memset(writer, 0, sizeof(*writer));
+  if (!path || !path[0]) return 1;
+  writer->stream = fopen(path, "wb");
+  if (!writer->stream) return 0;
+  FILE *stream = writer->stream;
+  int ok = fwrite("RIFF", 1, 4, stream) == 4 &&
+           wav_write_u32(stream, 0) &&
+           fwrite("WAVEfmt ", 1, 8, stream) == 8 &&
+           wav_write_u32(stream, 16) &&
+           wav_write_u16(stream, 1) &&
+           wav_write_u16(stream, 2) &&
+           wav_write_u32(stream, 32040) &&
+           wav_write_u32(stream, 32040 * 2 * 2) &&
+           wav_write_u16(stream, 2 * 2) &&
+           wav_write_u16(stream, 16) &&
+           fwrite("data", 1, 4, stream) == 4 &&
+           wav_write_u32(stream, 0);
+  if (!ok) {
+    fclose(stream);
+    writer->stream = NULL;
+  }
+  return ok;
+}
+
+static int wav_write(WavWriter *writer, const int16_t *samples, int frames) {
+  if (!writer->stream || writer->failed) return !writer->failed;
+  size_t bytes = (size_t)frames * 2u * sizeof(samples[0]);
+  if (fwrite(samples, 1, bytes, writer->stream) != bytes) {
+    writer->failed = 1;
+    return 0;
+  }
+  writer->data_bytes += bytes;
+  return 1;
+}
+
+static int wav_close(WavWriter *writer) {
+  if (!writer->stream) return !writer->failed;
+  FILE *stream = writer->stream;
+  int ok = !writer->failed && writer->data_bytes <= UINT32_MAX &&
+           fseek(stream, 4, SEEK_SET) == 0 &&
+           wav_write_u32(stream, (uint32_t)writer->data_bytes + 36u) &&
+           fseek(stream, 40, SEEK_SET) == 0 &&
+           wav_write_u32(stream, (uint32_t)writer->data_bytes);
+  if (fclose(stream) != 0) ok = 0;
+  writer->stream = NULL;
+  writer->failed = !ok;
+  return ok;
+}
 
 static int add_input_event(const char *text) {
   unsigned long long start = 0;
@@ -391,6 +465,14 @@ int main(int argc, char **argv) {
   SmkBeginDrawing(pixels, kWidth * kBytesPerPixel);
   double audio_accumulator = 0.0;
   int audio_primed = 0;
+  WavWriter wav;
+  const char *wav_path = getenv("SNESRECOMP_WAV");
+  if (!wav_open(&wav, wav_path)) {
+    fprintf(stderr, "smk_native: unable to open WAV capture: %s\n",
+            wav_path);
+    free(rom);
+    return 11;
+  }
   SoakStats stats = {0};
   uint16_t previous_input = 0;
 
@@ -405,19 +487,33 @@ int main(int argc, char **argv) {
       fprintf(stderr,
               "smk_native: runtime failure frame=%ld resume=$%06x\n",
               frame, (unsigned)SmkResumePc());
+      wav_close(&wav);
       free(rom);
       return 4;
+    }
+    Dsp1 *frame_dsp1 = g_snes->cart->dsp1;
+    if (frame_dsp1 && dsp1_hle_failed(frame_dsp1)) {
+      fprintf(stderr,
+              "smk_native: DSP-1 HLE failure frame=%ld command=%02x "
+              "resume=$%06x\n",
+              frame, dsp1_hle_failed_command(frame_dsp1),
+              (unsigned)SmkResumePc());
+      wav_close(&wav);
+      free(rom);
+      return 5;
     }
     collect_logic(&stats, frame);
     SmkDrawPpuFrame();
     collect_video(&stats, pixels, frame);
     if (!trace_wram((uint64_t)frame + 1u)) {
       fprintf(stderr, "smk_native: unable to write WRAM trace\n");
+      wav_close(&wav);
       free(rom);
       return 9;
     }
     if (!maybe_write_raw_frame(frame, pixels)) {
       fprintf(stderr, "smk_native: unable to write raw frame %ld\n", frame);
+      wav_close(&wav);
       free(rom);
       return 8;
     }
@@ -434,8 +530,21 @@ int main(int argc, char **argv) {
       RtlRenderAudio(audio, audio_frames, 2);
     }
     collect_audio(&stats, audio, audio_frames);
+    if (!wav_write(&wav, audio, audio_frames)) {
+      fprintf(stderr, "smk_native: unable to write WAV capture: %s\n",
+              wav_path);
+      wav_close(&wav);
+      free(rom);
+      return 12;
+    }
   }
 
+  if (!wav_close(&wav)) {
+    fprintf(stderr, "smk_native: unable to finalize WAV capture: %s\n",
+            wav_path);
+    free(rom);
+    return 13;
+  }
   Dsp1 *dsp1 = g_snes->cart->dsp1;
   if (!dsp1 || dsp1_hle_failed(dsp1) ||
       (!dsp1_firmware_loaded(dsp1) && !dsp1_hle_active(dsp1))) {
