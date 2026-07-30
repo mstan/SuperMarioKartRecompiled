@@ -1,12 +1,7 @@
 #include "smk_display.h"
 
-enum {
-  kSnesWidth = 256,
-  kSnesHeight = 224,
-  kViewportHeight = 112,
-};
-
 static SmkViewportMode g_mode = kSmkViewportOriginal;
+static int g_widescreen;
 
 static SmkDisplayRect fit_aspect(int output_width, int output_height,
                                  int aspect_width, int aspect_height) {
@@ -40,18 +35,31 @@ SmkViewportMode SmkDisplayEffectiveMode(int race_active) {
   return g_mode;
 }
 
+void SmkDisplaySetWidescreen(int enabled) {
+  g_widescreen = enabled != 0;
+}
+
+int SmkDisplayWidescreenEnabled(void) {
+  return g_widescreen;
+}
+
+int SmkDisplayFrameWidth(void) {
+  return g_widescreen ? kSmkWideWidth : kSmkNativeWidth;
+}
+
 const char *SmkDisplayModeName(SmkViewportMode mode) {
   switch (mode) {
     case kSmkViewportOriginal: return "Original";
-    case kSmkViewportAutoDual: return "Automatic dual 4:3";
-    case kSmkViewportDual: return "Dual 4:3";
-    case kSmkViewportDriver: return "Driver 4:3";
-    case kSmkViewportLower: return "Lower view 4:3";
+    case kSmkViewportAutoDual: return "Automatic dual";
+    case kSmkViewportDual: return "Dual";
+    case kSmkViewportDriver: return "Driver";
+    case kSmkViewportLower: return "Lower view";
     default: return "Unknown";
   }
 }
 
-int SmkDisplayBuildViews(SmkViewportMode mode, int race_active,
+int SmkDisplayBuildViews(SmkViewportMode mode, int gameplay_active,
+                         int widescreen,
                          int output_width, int output_height,
                          SmkDisplayView views[2]) {
   if (!views || output_width <= 0 || output_height <= 0)
@@ -59,33 +67,48 @@ int SmkDisplayBuildViews(SmkViewportMode mode, int race_active,
 
   SmkViewportMode effective =
       mode == kSmkViewportAutoDual
-          ? (race_active ? kSmkViewportDual : kSmkViewportOriginal)
+          ? (gameplay_active ? kSmkViewportDual : kSmkViewportOriginal)
           : mode;
+  int wide_gameplay = widescreen && gameplay_active;
+  int source_width = wide_gameplay ? kSmkWideWidth : kSmkNativeWidth;
+  int source_x =
+      wide_gameplay ? 0 : (widescreen ? (kSmkWideWidth - kSmkNativeWidth) / 2
+                                     : 0);
 
   if (effective == kSmkViewportDual) {
     SmkDisplayRect canvas =
-        fit_aspect(output_width, output_height, 8, 3);
+        fit_aspect(output_width, output_height,
+                   wide_gameplay ? 32 : 8, wide_gameplay ? 9 : 3);
     int left_width = canvas.w / 2;
-    views[0].source = (SmkDisplayRect){0, 0, kSnesWidth, kViewportHeight};
+    views[0].source =
+        (SmkDisplayRect){source_x, 0, source_width, kSmkViewportHeight};
     views[0].destination =
         (SmkDisplayRect){canvas.x, canvas.y, left_width, canvas.h};
     views[1].source =
-        (SmkDisplayRect){0, kViewportHeight, kSnesWidth, kViewportHeight};
+        (SmkDisplayRect){source_x, kSmkViewportHeight,
+                         source_width, kSmkViewportHeight};
     views[1].destination =
         (SmkDisplayRect){canvas.x + left_width, canvas.y,
                          canvas.w - left_width, canvas.h};
     return 2;
   }
 
-  views[0].destination = fit_aspect(output_width, output_height, 4, 3);
+  views[0].destination =
+      fit_aspect(output_width, output_height,
+                 wide_gameplay && effective != kSmkViewportOriginal ? 16 : 4,
+                 wide_gameplay && effective != kSmkViewportOriginal ? 9 : 3);
   if (effective == kSmkViewportDriver) {
     views[0].source =
-        (SmkDisplayRect){0, 0, kSnesWidth, kViewportHeight};
+        (SmkDisplayRect){source_x, 0, source_width, kSmkViewportHeight};
   } else if (effective == kSmkViewportLower) {
     views[0].source =
-        (SmkDisplayRect){0, kViewportHeight, kSnesWidth, kViewportHeight};
+        (SmkDisplayRect){source_x, kSmkViewportHeight,
+                         source_width, kSmkViewportHeight};
   } else {
-    views[0].source = (SmkDisplayRect){0, 0, kSnesWidth, kSnesHeight};
+    int original_x =
+        widescreen ? (kSmkWideWidth - kSmkNativeWidth) / 2 : 0;
+    views[0].source =
+        (SmkDisplayRect){original_x, 0, kSmkNativeWidth, kSmkFrameHeight};
   }
   return 1;
 }

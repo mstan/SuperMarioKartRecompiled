@@ -42,6 +42,8 @@ static SmkIrqPpuEvent s_irq_events[kMaximumIrqEventsPerFrame];
 static uint8_t s_irq_event_count;
 static SmkIrqPpuEvent s_race_irq_events[4];
 static uint8_t s_race_irq_valid;
+static bool s_widescreen_enabled;
+static uint8_t s_widescreen_extra;
 
 static bool raster_trace_enabled(void) {
   static bool initialized;
@@ -212,6 +214,23 @@ void SmkBeginDrawing(uint8_t *pixels, size_t pitch) {
   PpuBeginDrawing(g_ppu, pixels, pitch, 0);
 }
 
+void SmkConfigureWidescreen(int enabled, int extra_per_side) {
+  if (extra_per_side < 0) extra_per_side = 0;
+  if (extra_per_side > kPpuExtraLeftRight)
+    extra_per_side = kPpuExtraLeftRight;
+  s_widescreen_enabled = enabled != 0;
+  s_widescreen_extra = (uint8_t)extra_per_side;
+}
+
+int SmkGameplayActive(void) {
+  const unsigned int lap = g_ram[0x10c1];
+  const unsigned int max_lap = g_ram[0x10f9];
+  const bool lap_active =
+      lap >= 0x7f && lap <= 0x85 &&
+      max_lap >= 0x7f && max_lap <= 0x85;
+  return s_frame_hdmaen == 0xfe || lap_active;
+}
+
 void SmkDrawPpuFrame(void) {
   SimpleHdma channels[8];
   bool active[8] = {false};
@@ -274,6 +293,14 @@ void SmkDrawPpuFrame(void) {
          sizeof(s_frame_high_oam_start));
   memcpy(g_dma->channel, s_frame_dma_channels,
          sizeof(s_frame_dma_channels));
+  if (s_widescreen_enabled) {
+    if (SmkGameplayActive())
+      PpuSetExtraSpace(g_ppu, s_widescreen_extra);
+    else
+      PpuSetExtraSpaceCentered(g_ppu, s_widescreen_extra);
+  } else {
+    PpuSetExtraSpace(g_ppu, 0);
+  }
   /* The CPU interval begins late in the frame and wraps through VBlank.
    * SMK's final pre-wrap IRQ uploads the race OAM used from scanline zero. */
   for (uint8_t i = 1; i < irq_event_count; i++) {

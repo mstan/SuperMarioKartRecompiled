@@ -6,6 +6,7 @@
 
 static void smk_viewport_reset(void) {
   SmkDisplaySetMode(kSmkViewportOriginal);
+  SmkDisplaySetWidescreen(0);
 }
 
 static void smk_viewport_activate(void) {
@@ -21,20 +22,20 @@ static void smk_viewport_activate(void) {
             provider->ctx, "super-mario-kart.enhancement.viewports",
             "viewports", i, &option))
       break;
-    if (strcmp(option.id, "layout") != 0)
-      continue;
-
-    if (strcmp(option.value, "auto") == 0)
-      SmkDisplaySetMode(kSmkViewportAutoDual);
-    else if (strcmp(option.value, "dual") == 0)
-      SmkDisplaySetMode(kSmkViewportDual);
-    else if (strcmp(option.value, "driver") == 0)
-      SmkDisplaySetMode(kSmkViewportDriver);
-    else if (strcmp(option.value, "lower") == 0)
-      SmkDisplaySetMode(kSmkViewportLower);
-    else
-      SmkDisplaySetMode(kSmkViewportOriginal);
-    return;
+    if (strcmp(option.id, "layout") == 0) {
+      if (strcmp(option.value, "auto") == 0)
+        SmkDisplaySetMode(kSmkViewportAutoDual);
+      else if (strcmp(option.value, "dual") == 0)
+        SmkDisplaySetMode(kSmkViewportDual);
+      else if (strcmp(option.value, "driver") == 0)
+        SmkDisplaySetMode(kSmkViewportDriver);
+      else if (strcmp(option.value, "lower") == 0)
+        SmkDisplaySetMode(kSmkViewportLower);
+      else
+        SmkDisplaySetMode(kSmkViewportOriginal);
+    } else if (strcmp(option.id, "aspect") == 0) {
+      SmkDisplaySetWidescreen(strcmp(option.value, "16_9") == 0);
+    }
   }
 }
 

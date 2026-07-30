@@ -21,8 +21,6 @@
 #include <string.h>
 
 enum {
-  kWidth = 256,
-  kHeight = 224,
   kBytesPerPixel = 4,
 };
 
@@ -211,12 +209,13 @@ static int resolve_rom_and_mods(int argc, char **argv, char *rom_path,
   return rom_path[0] != '\0';
 }
 
-static int write_ppm(const char *path, const uint8_t *pixels) {
+static int write_ppm(const char *path, const uint8_t *pixels,
+                     int width, int height) {
   if (!path || !path[0]) return 1;
   FILE *stream = fopen(path, "wb");
   if (!stream) return 0;
-  int ok = fprintf(stream, "P6\n%d %d\n255\n", kWidth, kHeight) > 0;
-  for (size_t i = 0; ok && i < (size_t)kWidth * kHeight; i++) {
+  int ok = fprintf(stream, "P6\n%d %d\n255\n", width, height) > 0;
+  for (size_t i = 0; ok && i < (size_t)width * height; i++) {
     uint8_t rgb[3] = {
         pixels[i * 4u + 2u],
         pixels[i * 4u + 1u],
@@ -292,13 +291,14 @@ static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
 }
 
 static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
-                          int race_active) {
+                          int gameplay_active) {
   int width = 0;
   int height = 0;
   SDL_GetRendererOutputSize(renderer, &width, &height);
   SmkDisplayView views[2];
   int count = SmkDisplayBuildViews(
-      SmkDisplayGetMode(), race_active, width, height, views);
+      SmkDisplayGetMode(), gameplay_active,
+      SmkDisplayWidescreenEnabled(), width, height, views);
   for (int i = 0; i < count; i++) {
     SDL_Rect source = {
         views[i].source.x, views[i].source.y,
@@ -312,13 +312,19 @@ static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
   }
 }
 
-static void resize_for_mode(SDL_Window *window, SmkViewportMode mode) {
+static void resize_for_mode(SDL_Window *window, SmkViewportMode mode,
+                            int wide_gameplay) {
   if (!window || (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP))
     return;
-  if (mode == kSmkViewportDual)
-    SDL_SetWindowSize(window, 1280, 480);
-  else
+  if (mode == kSmkViewportDual) {
+    SDL_SetWindowSize(window, wide_gameplay ? 1536 : 1280,
+                      wide_gameplay ? 432 : 480);
+  } else if (wide_gameplay &&
+             (mode == kSmkViewportDriver || mode == kSmkViewportLower)) {
+    SDL_SetWindowSize(window, 960, 540);
+  } else {
     SDL_SetWindowSize(window, 768, 576);
+  }
   SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 }
 
@@ -389,11 +395,16 @@ int main(int argc, char **argv) {
   if (!renderer) Die("Unable to create the game renderer");
   SDL_Texture *texture =
       SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
-                        SDL_TEXTUREACCESS_STREAMING, kWidth, kHeight);
+                        SDL_TEXTUREACCESS_STREAMING,
+                        SmkDisplayFrameWidth(), kSmkFrameHeight);
   if (!texture) Die("Unable to create the game texture");
 
-  static uint8_t pixels[kWidth * kHeight * kBytesPerPixel];
-  SmkBeginDrawing(pixels, kWidth * kBytesPerPixel);
+  static uint8_t pixels[kSmkWideWidth * kSmkFrameHeight * kBytesPerPixel];
+  const int frame_width = SmkDisplayFrameWidth();
+  SmkConfigureWidescreen(
+      SmkDisplayWidescreenEnabled(),
+      (frame_width - kSmkNativeWidth) / 2);
+  SmkBeginDrawing(pixels, (size_t)frame_width * kBytesPerPixel);
 
   SDL_AudioSpec wanted = {0};
   SDL_AudioSpec obtained = {0};
@@ -434,6 +445,7 @@ int main(int argc, char **argv) {
       (double)SDL_GetPerformanceFrequency() / 60.098811862;
   double next_frame_counter = (double)SDL_GetPerformanceCounter();
   SmkViewportMode previous_effective = initial_mode;
+  int previous_wide_gameplay = 0;
   while (running) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
@@ -525,19 +537,25 @@ int main(int argc, char **argv) {
         Die("SMK runtime execution failed");
       }
       SmkDrawPpuFrame();
-      SDL_UpdateTexture(texture, NULL, pixels, kWidth * kBytesPerPixel);
+      SDL_UpdateTexture(texture, NULL, pixels,
+                        frame_width * kBytesPerPixel);
       frames++;
     }
 
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
-    int race_active = SmkDisplayRaceActive(g_ram, sizeof(g_ram));
-    SmkViewportMode effective = SmkDisplayEffectiveMode(race_active);
-    if (effective != previous_effective) {
-      resize_for_mode(window, effective);
+    int gameplay_active = SmkGameplayActive();
+    int wide_gameplay =
+        gameplay_active && SmkDisplayWidescreenEnabled();
+    SmkViewportMode effective =
+        SmkDisplayEffectiveMode(gameplay_active);
+    if (effective != previous_effective ||
+        wide_gameplay != previous_wide_gameplay) {
+      resize_for_mode(window, effective, wide_gameplay);
       previous_effective = effective;
+      previous_wide_gameplay = wide_gameplay;
     }
-    present_views(renderer, texture, race_active);
+    present_views(renderer, texture, gameplay_active);
     SDL_RenderPresent(renderer);
     pace_frame(&next_frame_counter, frame_counters);
 
@@ -545,7 +563,7 @@ int main(int argc, char **argv) {
   }
 
   const char *frame_dump = getenv("SNESRECOMP_FRAME_DUMP");
-  if (!write_ppm(frame_dump, pixels))
+  if (!write_ppm(frame_dump, pixels, frame_width, kSmkFrameHeight))
     fprintf(stderr, "Unable to write frame dump: %s\n", frame_dump);
   if (g_input_record) {
     fclose(g_input_record);

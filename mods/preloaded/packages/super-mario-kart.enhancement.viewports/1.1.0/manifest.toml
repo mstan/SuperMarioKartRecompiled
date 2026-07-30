@@ -1,9 +1,9 @@
 format_version = 1
 id = "super-mario-kart.enhancement.viewports"
-version = "1.0.0"
+version = "1.1.0"
 name = "Super Mario Kart Viewports"
 author = "SuperMarioKartRecompiled"
-description = "Presents SMK's stacked gameplay surfaces as full 4:3 viewports without changing emulation state."
+description = "Presents SMK's stacked gameplay surfaces as independent 4:3 or expanded 16:9 viewports."
 license = "MIT"
 resolver = "declarative"
 save_compatibility = "shared"
@@ -15,7 +15,7 @@ rom_sha256 = "2ada8919688087be60a6a48cace8f877add60c45d2e5d09e2442faa55be62a49"
 [[feature]]
 id = "viewports"
 name = "Full-size gameplay viewports"
-description = "Show the driver and lower gameplay surfaces as separate 4:3 views."
+description = "Show the driver and lower gameplay surfaces as separate full-size views."
 group = "Display"
 default_enabled = true
 
@@ -30,23 +30,40 @@ default = "auto"
 
 [[option.choice]]
 value = "auto"
-label = "Automatic dual 4:3"
+label = "Automatic dual"
 
 [[option.choice]]
 value = "dual"
-label = "Always dual 4:3"
+label = "Always dual"
 
 [[option.choice]]
 value = "driver"
-label = "Driver only 4:3"
+label = "Driver only"
 
 [[option.choice]]
 value = "lower"
-label = "Lower view only 4:3"
+label = "Lower view only"
 
 [[option.choice]]
 value = "original"
 label = "Original stacked 4:3"
+
+[[option]]
+feature = "viewports"
+id = "aspect"
+label = "Gameplay aspect"
+description = "Render real additional Mode 7 columns for each gameplay viewport."
+group = "Display"
+type = "choice"
+default = "16_9"
+
+[[option.choice]]
+value = "16_9"
+label = "Expanded 16:9"
+
+[[option.choice]]
+value = "4_3"
+label = "Original 4:3"
 
 [[plugin]]
 feature = "viewports"

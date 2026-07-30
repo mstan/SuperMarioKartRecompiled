@@ -24,7 +24,7 @@ static const uint8_t kSmkSha256[32] = {
 typedef struct InputEvent {
   uint64_t start;
   uint64_t duration;
-  uint16_t mask;
+  uint32_t mask;
 } InputEvent;
 
 typedef struct WavWriter {
@@ -113,10 +113,10 @@ static int add_input_event(const char *text) {
           sizeof(g_input_events) / sizeof(g_input_events[0]) ||
       sscanf(text, "%llu:%llu:%x%c", &start, &duration, &mask, &trailing) !=
           3 ||
-      !duration || mask > 0x0fffu)
+      !duration || mask > 0x00ffffffu)
     return 0;
   g_input_events[g_input_event_count++] =
-      (InputEvent){(uint64_t)start, (uint64_t)duration, (uint16_t)mask};
+      (InputEvent){(uint64_t)start, (uint64_t)duration, mask};
   return 1;
 }
 
@@ -147,8 +147,8 @@ static int load_input_file(const char *path) {
   return 1;
 }
 
-static uint16_t input_for_frame(uint64_t frame) {
-  uint16_t input = 0;
+static uint32_t input_for_frame(uint64_t frame) {
+  uint32_t input = 0;
   for (size_t i = 0; i < g_input_event_count; i++) {
     const InputEvent *event = &g_input_events[i];
     if (frame >= event->start && frame - event->start < event->duration)
@@ -234,9 +234,9 @@ static void collect_logic(SoakStats *stats, long frame) {
 }
 
 static void collect_video(SoakStats *stats, const uint8_t *pixels,
-                          long frame) {
+                          long frame, int width) {
   const uint32_t *words = (const uint32_t *)pixels;
-  const size_t count = 256u * 224u;
+  const size_t count = (size_t)width * 224u;
   uint32_t first = words[0] & 0x00ffffffu;
   int active = 0;
   for (size_t i = 1; i < count; i++) {
@@ -298,12 +298,12 @@ static int strict_soak_passes(const SoakStats *stats, long frames,
          stats->video_frozen_max <= 1200;
 }
 
-static int write_ppm(const char *path, const uint8_t *pixels) {
+static int write_ppm(const char *path, const uint8_t *pixels, int width) {
   if (!path || !path[0]) return 1;
   FILE *stream = fopen(path, "wb");
   if (!stream) return 0;
-  int ok = fprintf(stream, "P6\n256 224\n255\n") > 0;
-  for (size_t i = 0; ok && i < 256u * 224u; i++) {
+  int ok = fprintf(stream, "P6\n%d 224\n255\n", width) > 0;
+  for (size_t i = 0; ok && i < (size_t)width * 224u; i++) {
     uint8_t rgb[3] = {
         pixels[i * 4u + 2u],
         pixels[i * 4u + 1u],
@@ -315,7 +315,8 @@ static int write_ppm(const char *path, const uint8_t *pixels) {
   return ok;
 }
 
-static int maybe_write_raw_frame(long frame, const uint8_t *pixels) {
+static int maybe_write_raw_frame(long frame, const uint8_t *pixels,
+                                 int width) {
   static int initialized;
   static const char *directory;
   static long from;
@@ -341,7 +342,7 @@ static int maybe_write_raw_frame(long frame, const uint8_t *pixels) {
     return 0;
   FILE *stream = fopen(path, "wb");
   if (!stream) return 0;
-  size_t size = 256u * 224u * 4u;
+  size_t size = (size_t)width * 224u * 4u;
   int ok = fwrite(pixels, 1, size, stream) == size;
   if (fclose(stream) != 0) ok = 0;
   return ok;
@@ -455,14 +456,17 @@ int main(int argc, char **argv) {
   }
 
   enum {
-    kWidth = 256,
     kHeight = 224,
     kBytesPerPixel = 4,
     kMaximumAudioFrames = 534,
   };
-  static uint8_t pixels[kWidth * kHeight * kBytesPerPixel];
+  const char *wide_env = getenv("SNESRECOMP_WIDESCREEN");
+  int widescreen = wide_env && wide_env[0] == '1';
+  int frame_width = widescreen ? 342 : 256;
+  static uint8_t pixels[342 * kHeight * kBytesPerPixel];
   int16_t audio[kMaximumAudioFrames * 2];
-  SmkBeginDrawing(pixels, kWidth * kBytesPerPixel);
+  SmkConfigureWidescreen(widescreen, widescreen ? 43 : 0);
+  SmkBeginDrawing(pixels, (size_t)frame_width * kBytesPerPixel);
   double audio_accumulator = 0.0;
   int audio_primed = 0;
   WavWriter wav;
@@ -474,12 +478,12 @@ int main(int argc, char **argv) {
     return 11;
   }
   SoakStats stats = {0};
-  uint16_t previous_input = 0;
+  uint32_t previous_input = 0;
 
   for (long frame = 0; frame < frame_limit; frame++) {
-    uint16_t input = input_for_frame((uint64_t)frame);
+    uint32_t input = input_for_frame((uint64_t)frame);
     if (input != previous_input) {
-      fprintf(stderr, "[input] frame=%ld mask=%03x\n", frame, input);
+      fprintf(stderr, "[input] frame=%ld mask=%06x\n", frame, input);
       previous_input = input;
     }
     (void)RtlRunFrame(input);
@@ -504,14 +508,14 @@ int main(int argc, char **argv) {
     }
     collect_logic(&stats, frame);
     SmkDrawPpuFrame();
-    collect_video(&stats, pixels, frame);
+    collect_video(&stats, pixels, frame, frame_width);
     if (!trace_wram((uint64_t)frame + 1u)) {
       fprintf(stderr, "smk_native: unable to write WRAM trace\n");
       wav_close(&wav);
       free(rom);
       return 9;
     }
-    if (!maybe_write_raw_frame(frame, pixels)) {
+    if (!maybe_write_raw_frame(frame, pixels, frame_width)) {
       fprintf(stderr, "smk_native: unable to write raw frame %ld\n", frame);
       wav_close(&wav);
       free(rom);
@@ -553,7 +557,7 @@ int main(int argc, char **argv) {
     return 5;
   }
   const char *frame_dump = getenv("SNESRECOMP_FRAME_DUMP");
-  if (!write_ppm(frame_dump, pixels)) {
+  if (!write_ppm(frame_dump, pixels, frame_width)) {
     fprintf(stderr, "smk_native: unable to write frame dump: %s\n",
             frame_dump);
     free(rom);
@@ -610,7 +614,8 @@ int main(int argc, char **argv) {
           dsp1_firmware_loaded(dsp1) ? "lle" : "hle",
           (unsigned)SmkResumePc(),
           (unsigned long long)g_cpu.master_cycles,
-          (unsigned long long)fnv1a(pixels, sizeof(pixels)),
+          (unsigned long long)fnv1a(
+              pixels, (size_t)frame_width * kHeight * kBytesPerPixel),
           (unsigned long long)dsp1_host_reads(dsp1),
           (unsigned long long)dsp1_host_writes(dsp1),
           (unsigned long long)aot_hits,
