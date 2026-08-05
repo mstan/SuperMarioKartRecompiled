@@ -13,7 +13,7 @@
 #include "spc_player.h"
 #include "types.h"
 
-#include <SDL.h>
+#include "desktop/sdl_compat.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -63,25 +63,16 @@ void RtlApuUnlock(void) {
   if (g_audio_mutex) SDL_UnlockMutex(g_audio_mutex);
 }
 
-void host_report_init(const char *game_name, const char *build_version) {
-  (void)game_name;
-  (void)build_version;
-}
-void host_report_breadcrumb(const char *format, ...) { (void)format; }
-void host_report_fatal(const char *message) {
-  if (message) fprintf(stderr, "fatal: %s\n", message);
-}
-int host_report_has_fatal(void) { return 0; }
-void host_report_dump_json(FILE *stream) { (void)stream; }
-const char *host_report_write_minidump(void *info) {
-  (void)info;
-  return NULL;
-}
-const char *host_report_preserve_crash_copy(const char *path) {
-  (void)path;
-  return NULL;
-}
-void host_report_crash_test_tick(void) {}
+/* host_report_* now comes from the engine's runner/src/host_report.c (see
+ * CMakeLists.txt) rather than local no-op stubs, so SMK gets the same
+ * breadcrumb ring, minidump capture and version stamping as the other games.
+ *
+ * Baked in by -DSNESRECOMP_BUILD_VERSION=<ver>; local builds report "dev".
+ * tools/make_release.ps1 verifies the stamp by scanning the packaged binary. */
+#ifndef SNESRECOMP_BUILD_VERSION
+#define SNESRECOMP_BUILD_VERSION "dev"
+#endif
+static const char kBuildVersion[] = SNESRECOMP_BUILD_VERSION;
 
 static uint8_t *read_rom(const char *path, size_t *size_out) {
   FILE *stream = fopen(path, "rb");
@@ -228,7 +219,7 @@ static int write_ppm(const char *path, const uint8_t *pixels,
 }
 
 static uint32_t keyboard_input(void) {
-  const Uint8 *keys = SDL_GetKeyboardState(NULL);
+  const uint8_t *keys = snesrecomp_sdl_get_keyboard_state();
   uint32_t input = 0;
   if (keys[SDL_SCANCODE_Z]) input |= 0x0001u;
   if (keys[SDL_SCANCODE_A]) input |= 0x0002u;
@@ -281,8 +272,15 @@ static uint32_t controller_input(SDL_GameController *pad) {
   return input;
 }
 
-static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
-  (void)userdata;
+/* SDL_WINDOW_ALLOW_HIGHDPI is one of the few old names SDL3 does NOT alias in
+ * SDL_oldnames.h; it became SDL_WINDOW_HIGH_PIXEL_DENSITY. */
+#if SNESRECOMP_SDL3
+#define kSmkHighDpiFlag SDL_WINDOW_HIGH_PIXEL_DENSITY
+#else
+#define kSmkHighDpiFlag SDL_WINDOW_ALLOW_HIGHDPI
+#endif
+
+static void fill_audio(Uint8 *stream, int len) {
   if (!g_snes || len < 4) {
     SDL_memset(stream, 0, (size_t)len);
     return;
@@ -290,11 +288,43 @@ static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
   RtlRenderAudio((int16_t *)stream, len / 4, 2);
 }
 
+#if SNESRECOMP_SDL3
+/* SDL3 replaced the pull callback with an SDL_AudioStream the app pushes into.
+ * The stream sizes each pull itself, so render into a scratch buffer grown on
+ * demand and hand the whole block over. */
+static SDL_AudioStream *g_audio_stream;
+static Uint8 *g_audio_scratch;
+static size_t g_audio_scratch_size;
+
+static void SDLCALL audio_stream_callback(void *userdata,
+                                          SDL_AudioStream *stream,
+                                          int additional_amount,
+                                          int total_amount) {
+  (void)userdata;
+  (void)total_amount;
+  if (additional_amount <= 0) return;
+  if ((size_t)additional_amount > g_audio_scratch_size) {
+    Uint8 *resized = (Uint8 *)realloc(g_audio_scratch,
+                                      (size_t)additional_amount);
+    if (!resized) return;
+    g_audio_scratch = resized;
+    g_audio_scratch_size = (size_t)additional_amount;
+  }
+  fill_audio(g_audio_scratch, additional_amount);
+  SDL_PutAudioStreamData(stream, g_audio_scratch, additional_amount);
+}
+#else
+static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
+  (void)userdata;
+  fill_audio(stream, len);
+}
+#endif
+
 static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
                           int gameplay_active) {
   int width = 0;
   int height = 0;
-  SDL_GetRendererOutputSize(renderer, &width, &height);
+  snesrecomp_sdl_get_render_output_size(renderer, &width, &height);
   SmkDisplayView views[2];
   int count = SmkDisplayBuildViews(
       SmkDisplayGetMode(), gameplay_active,
@@ -308,7 +338,7 @@ static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
         views[i].destination.x, views[i].destination.y,
         views[i].destination.w, views[i].destination.h,
     };
-    SDL_RenderCopy(renderer, texture, &source, &destination);
+    snesrecomp_sdl_render_texture(renderer, texture, &source, &destination);
   }
 }
 
@@ -316,7 +346,7 @@ static void present_surface(SDL_Renderer *renderer, SDL_Texture *texture,
                             int lower_surface, int gameplay_active) {
   int width = 0;
   int height = 0;
-  SDL_GetRendererOutputSize(renderer, &width, &height);
+  snesrecomp_sdl_get_render_output_size(renderer, &width, &height);
   SmkDisplayView view;
   if (!SmkDisplayBuildSurfaceView(
           lower_surface, gameplay_active, SmkDisplayGetAspect(),
@@ -329,7 +359,7 @@ static void present_surface(SDL_Renderer *renderer, SDL_Texture *texture,
       view.destination.x, view.destination.y,
       view.destination.w, view.destination.h,
   };
-  SDL_RenderCopy(renderer, texture, &source, &destination);
+  snesrecomp_sdl_render_texture(renderer, texture, &source, &destination);
 }
 
 static void single_window_size(SmkAspectMode aspect,
@@ -348,7 +378,7 @@ static void single_window_size(SmkAspectMode aspect,
 
 static void resize_for_mode(SDL_Window *window, SmkViewportMode mode,
                             int gameplay_active) {
-  if (!window || (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP))
+  if (!window || (SDL_GetWindowFlags(window) & SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP))
     return;
   SmkAspectMode aspect =
       gameplay_active ? SmkDisplayGetAspect() : kSmkAspectNative;
@@ -374,12 +404,14 @@ static void arrange_detached_windows(SDL_Window *primary,
                                      SDL_Window *secondary,
                                      SmkAspectMode aspect) {
   if (!primary || !secondary ||
-      (SDL_GetWindowFlags(primary) & SDL_WINDOW_FULLSCREEN_DESKTOP))
+      (SDL_GetWindowFlags(primary) & SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP))
     return;
 
   SDL_Rect bounds;
-  int display = SDL_GetWindowDisplayIndex(primary);
-  if (display < 0 || SDL_GetDisplayUsableBounds(display, &bounds) != 0)
+  /* SDL3 has no display index and flipped this to true-on-success (it
+   * inverts SILENTLY in the old `!= 0` form); the shim resolves the display
+   * from the window and normalizes the return. */
+  if (!snesrecomp_sdl_get_display_usable_bounds(primary, &bounds))
     return;
 
   int width;
@@ -425,6 +457,7 @@ static void pace_frame(double *next_counter, double frame_counters) {
 
 int main(int argc, char **argv) {
   SDL_SetMainReady();
+  host_report_init("Super Mario Kart", kBuildVersion);
   char rom_path[1024] = {0};
   RecompLauncherCSettings launcher_settings;
   if (!resolve_rom_and_mods(argc, argv, rom_path, sizeof(rom_path),
@@ -440,13 +473,16 @@ int main(int argc, char **argv) {
     return 2;
   }
 
-  if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
+  /* SDL_Init flipped to true-on-success in SDL3 and inverts SILENTLY in its
+   * old `!= 0` form - it still compiles, and every successful init is then
+   * treated as a failure. Always route through the shim. */
+  if (!snesrecomp_sdl_init(SDL_INIT_VIDEO | SDL_INIT_AUDIO |
+                           SDL_INIT_GAMECONTROLLER)) {
     fprintf(stderr, "SDL initialization failed: %s\n", SDL_GetError());
     free(rom);
     return 3;
   }
-  SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,
-              launcher_settings.linear_filter ? "linear" : "nearest");
+
   g_audio_mutex = SDL_CreateMutex();
   if (!g_audio_mutex) Die("Unable to create the audio mutex");
 
@@ -459,15 +495,15 @@ int main(int argc, char **argv) {
   int initial_width = initial_mode == kSmkViewportDual ? 1280 : 768;
   int initial_height = initial_mode == kSmkViewportDual ? 480 : 576;
   SDL_Window *window =
-      SDL_CreateWindow("Super Mario Kart", SDL_WINDOWPOS_CENTERED,
-                       SDL_WINDOWPOS_CENTERED, initial_width, initial_height,
-                       SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+      snesrecomp_sdl_create_window("Super Mario Kart", initial_width,
+                                   initial_height,
+                                   SDL_WINDOW_RESIZABLE | kSmkHighDpiFlag);
   if (!window) Die("Unable to create the game window");
   if (launcher_settings.fullscreen)
-    SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+    snesrecomp_sdl_set_fullscreen(window, true);
   SDL_Renderer *renderer =
-      SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
-  if (!renderer) renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+      snesrecomp_sdl_create_renderer(window, false, false);
+  if (!renderer) renderer = snesrecomp_sdl_create_renderer(window, true, false);
   if (!renderer) Die("Unable to create the game renderer");
   SDL_Texture *texture =
       SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
@@ -480,17 +516,16 @@ int main(int argc, char **argv) {
   SDL_Texture *secondary_texture = NULL;
   if (SmkDisplaySecondaryDetached()) {
     secondary_window =
-        SDL_CreateWindow("Super Mario Kart - Secondary View",
-                         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                         768, 576,
-                         SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
-                             SDL_WINDOW_HIDDEN);
+        snesrecomp_sdl_create_window("Super Mario Kart - Secondary View",
+                                     768, 576,
+                                     SDL_WINDOW_RESIZABLE | kSmkHighDpiFlag |
+                                         SDL_WINDOW_HIDDEN);
     if (!secondary_window) Die("Unable to create the secondary window");
     secondary_renderer =
-        SDL_CreateRenderer(secondary_window, -1, SDL_RENDERER_ACCELERATED);
+        snesrecomp_sdl_create_renderer(secondary_window, false, false);
     if (!secondary_renderer)
       secondary_renderer =
-          SDL_CreateRenderer(secondary_window, -1, SDL_RENDERER_SOFTWARE);
+          snesrecomp_sdl_create_renderer(secondary_window, true, false);
     if (!secondary_renderer)
       Die("Unable to create the secondary renderer");
     secondary_texture =
@@ -514,19 +549,38 @@ int main(int argc, char **argv) {
   wanted.freq = 32040;
   wanted.format = AUDIO_S16SYS;
   wanted.channels = 2;
+  SDL_AudioDeviceID audio = 0;
+#if SNESRECOMP_SDL3
+  /* SDL_AudioSpec has no `samples`/`callback` in SDL3: the device is opened as
+   * a stream and the callback is supplied separately. */
+  (void)obtained;
+  g_audio_stream = SDL_OpenAudioDeviceStream(
+      SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &wanted, audio_stream_callback, NULL);
+  if (g_audio_stream) audio = SDL_GetAudioStreamDevice(g_audio_stream);
+#else
   wanted.samples = 1024;
   wanted.callback = audio_callback;
-  SDL_AudioDeviceID audio =
-      SDL_OpenAudioDevice(NULL, 0, &wanted, &obtained, 0);
+  audio = SDL_OpenAudioDevice(NULL, 0, &wanted, &obtained, 0);
+#endif
   if (!audio) Die("Unable to open the audio device");
-  SDL_PauseAudioDevice(audio, launcher_settings.enable_audio ? 0 : 1);
+  snesrecomp_sdl_pause_audio_device(audio, launcher_settings.enable_audio == 0);
 
   SDL_GameController *pads[2] = {NULL, NULL};
+#if SNESRECOMP_SDL3
+  /* SDL3 enumerates by instance ID rather than by index. */
+  int njs = 0;
+  SDL_JoystickID *joysticks = SDL_GetJoysticks(&njs);
+  for (int i = 0; i < njs; i++) {
+    const SDL_JoystickID which = joysticks[i];
+    if (SDL_IsGamepad(which)) {
+#else
   for (int i = 0; i < SDL_NumJoysticks(); i++) {
+    const int which = i;
     if (SDL_IsGameController(i)) {
+#endif
       for (int slot = 0; slot < 2; slot++) {
         if (!pads[slot] && launcher_settings.player_src[slot] == 2) {
-          pads[slot] = SDL_GameControllerOpen(i);
+          pads[slot] = SDL_GameControllerOpen(which);
           break;
         }
       }
@@ -555,8 +609,14 @@ int main(int argc, char **argv) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
       if (event.type == SDL_QUIT) running = 0;
+      /* SDL3 split SDL_WINDOWEVENT + a `.event` sub-code into discrete event
+       * types, so the close request is its own top-level type. */
+#if SNESRECOMP_SDL3
+      if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+#else
       if (event.type == SDL_WINDOWEVENT &&
           event.window.event == SDL_WINDOWEVENT_CLOSE) {
+#endif
         Uint32 secondary_id =
             secondary_window ? SDL_GetWindowID(secondary_window) : 0;
         if (secondary_id && event.window.windowID == secondary_id) {
@@ -567,7 +627,7 @@ int main(int argc, char **argv) {
         }
       }
       if (event.type == SDL_KEYDOWN && !event.key.repeat) {
-        switch (event.key.keysym.sym) {
+        switch (SNESRECOMP_SDL_EVENT_KEY(event)) {
           case SDLK_ESCAPE:
             running = 0;
             break;
@@ -583,9 +643,9 @@ int main(int argc, char **argv) {
           case SDLK_F11: {
             Uint32 flags = SDL_GetWindowFlags(window);
             SDL_SetWindowFullscreen(
-                window, (flags & SDL_WINDOW_FULLSCREEN_DESKTOP)
+                window, (flags & SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP)
                             ? 0
-                            : SDL_WINDOW_FULLSCREEN_DESKTOP);
+                            : SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP);
             break;
           }
           case SDLK_F6: {
@@ -604,7 +664,7 @@ int main(int argc, char **argv) {
       if (event.type == SDL_CONTROLLERDEVICEADDED) {
         for (int slot = 0; slot < 2; slot++) {
           if (!pads[slot] && launcher_settings.player_src[slot] == 2) {
-            pads[slot] = SDL_GameControllerOpen(event.cdevice.which);
+            pads[slot] = SDL_GameControllerOpen(SNESRECOMP_SDL_EVENT_DEVICE(event));
             break;
           }
         }
@@ -612,7 +672,7 @@ int main(int argc, char **argv) {
       if (event.type == SDL_CONTROLLERDEVICEREMOVED) {
         for (int slot = 0; slot < 2; slot++) {
           if (pads[slot] &&
-              event.cdevice.which == SDL_JoystickInstanceID(
+              SNESRECOMP_SDL_EVENT_DEVICE(event) == SDL_JoystickInstanceID(
                                          SDL_GameControllerGetJoystick(
                                              pads[slot]))) {
             SDL_GameControllerClose(pads[slot]);
@@ -719,8 +779,17 @@ int main(int argc, char **argv) {
     g_input_record = NULL;
   }
   RtlWriteSram();
-  SDL_PauseAudioDevice(audio, 1);
+  snesrecomp_sdl_pause_audio_device(audio, true);
+#if SNESRECOMP_SDL3
+  /* Destroying the stream closes the device it was opened against. */
+  SDL_DestroyAudioStream(g_audio_stream);
+  g_audio_stream = NULL;
+  free(g_audio_scratch);
+  g_audio_scratch = NULL;
+  g_audio_scratch_size = 0;
+#else
   SDL_CloseAudioDevice(audio);
+#endif
   for (int i = 0; i < 2; i++)
     if (pads[i]) SDL_GameControllerClose(pads[i]);
   SDL_DestroyTexture(secondary_texture);

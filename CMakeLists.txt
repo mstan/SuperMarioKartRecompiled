@@ -6,10 +6,17 @@ set(SNESRECOMP_ROOT "${CMAKE_SOURCE_DIR}/snesrecomp" CACHE PATH
     "Path to the snesrecomp checkout used by this game")
 set(RECOMP_UI_ROOT "${CMAKE_SOURCE_DIR}/recomp-ui" CACHE PATH
     "Path to the recomp-ui checkout used by this game")
-set(SNESRECOMP_SDL_BACKEND "SDL2" CACHE STRING
+set(SNESRECOMP_SDL_BACKEND "SDL3" CACHE STRING
     "Desktop SDL backend (SDL3 or SDL2)")
 set(SNESRECOMP_ENABLE_MODS ON CACHE BOOL
     "Enable Super Mario Kart's built-in mod catalog" FORCE)
+
+# Release version stamp: configure with -DSNESRECOMP_BUILD_VERSION=<ver>.
+# Unset (local builds) the define is omitted and the host defaults to "dev".
+# NOTE: quote it when configuring - PowerShell rewrites an unquoted
+# -DSNESRECOMP_BUILD_VERSION=0.1.0 into "0".
+set(SNESRECOMP_BUILD_VERSION "" CACHE STRING
+    "Release version stamp baked into crash reports (empty = dev)")
 include(${SNESRECOMP_ROOT}/runner/runner.cmake)
 include(${RECOMP_UI_ROOT}/recomp_ui.cmake)
 
@@ -37,6 +44,8 @@ list(REMOVE_ITEM SNESRECOMP_RUNNER_SOURCES
     "${SNESRECOMP_ROOT}/runner/src/keybinds.c"
     "${SNESRECOMP_ROOT}/runner/src/host_report.c")
 
+# The headless host keeps its own host_report stubs: it links no SDL, and
+# host_report.c includes desktop/sdl_compat.h.
 add_executable(SuperMarioKartSNESRecompHeadless
     ${SNESRECOMP_RUNNER_SOURCES}
     ${SMK_GEN_SOURCES}
@@ -45,8 +54,14 @@ add_executable(SuperMarioKartSNESRecompHeadless
     src/smk_runtime.c
 )
 
+# The desktop host takes the REAL host_report.c: it owns the always-on
+# breadcrumb ring, the crash minidump writer and the build-version stamp that
+# every other SNES recomp ships. Replacing it with do-nothing stubs in
+# sdl_main.c meant no crash reports at all - and, because the stub was inlined
+# at -O3, the version string was dropped from the binary entirely.
 add_executable(SuperMarioKartSNESRecomp
     ${SNESRECOMP_RUNNER_SOURCES}
+    "${SNESRECOMP_ROOT}/runner/src/host_report.c"
     ${SMK_GEN_SOURCES}
     src/mods/smk_viewport_plugin.c
     src/sdl_main.c
@@ -79,8 +94,14 @@ endfunction()
 
 configure_smk_target(SuperMarioKartSNESRecompHeadless)
 configure_smk_target(SuperMarioKartSNESRecomp)
+# Hosts include "desktop/sdl_compat.h" rather than <SDL.h> so both majors build.
 snesrecomp_target_sdl(SuperMarioKartSNESRecomp)
 recomp_target_launcher_ui(SuperMarioKartSNESRecomp CONSOLE snes)
+
+if(SNESRECOMP_BUILD_VERSION)
+    target_compile_definitions(SuperMarioKartSNESRecomp PRIVATE
+        SNESRECOMP_BUILD_VERSION="${SNESRECOMP_BUILD_VERSION}")
+endif()
 
 set(SMK_PRELOADED_MODS "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded")
 if(EXISTS "${SMK_PRELOADED_MODS}/packages")

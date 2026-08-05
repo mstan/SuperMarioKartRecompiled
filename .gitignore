@@ -19,3 +19,6 @@ snesref_audio.wav
 snesref_trace.jsonl
 soak-results/
 tier2_coverage.json
+# Release artifacts (tools/make_release.ps1, tools/build-linux.sh)
+/release-stage/
+/release-linux/

@@ -10,7 +10,7 @@ if [ -z "$PYTHON" ]; then
   exit 1
 fi
 
-SNESRECOMP_ROOT="${SNESRECOMP_ROOT:-F:/Projects/snesrecomp/_wt_smk_dsp1_snesrecomp}"
+SNESRECOMP_ROOT="${SNESRECOMP_ROOT:-./snesrecomp}"
 EXPECTED_SHA256="2ada8919688087be60a6a48cace8f877add60c45d2e5d09e2442faa55be62a49"
 
 if [ ! -f "$SNESRECOMP_ROOT/tools/v2_emit.py" ]; then
