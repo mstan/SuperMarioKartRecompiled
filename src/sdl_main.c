@@ -303,15 +303,36 @@ static void SDLCALL audio_stream_callback(void *userdata,
   (void)userdata;
   (void)total_amount;
   if (additional_amount <= 0) return;
-  if ((size_t)additional_amount > g_audio_scratch_size) {
-    Uint8 *resized = (Uint8 *)realloc(g_audio_scratch,
-                                      (size_t)additional_amount);
+
+  /* Keep a cushion queued rather than feeding exactly what was asked for.
+   *
+   * SDL2's pull callback wrote straight into a fixed 1024-frame device buffer,
+   * so the emulator always had ~32 ms of slack to produce the next block. SDL3
+   * pulls from the stream in whatever chunk the backend wants - measured here
+   * at ~320 frames (10 ms), varying call to call - and if we only ever push
+   * `additional_amount` the stream holds no reserve at all, so any hitch in the
+   * APU underruns immediately and is audible as static.
+   *
+   * Top the queue back up to the historical 1024-frame depth. Surplus is not
+   * lost: the stream keeps it for the next pull. */
+  const int frame_bytes = 2 * (int)sizeof(int16_t);   /* stereo S16 */
+  const int target_queued = 1024 * frame_bytes;       /* 32 ms @ 32040 Hz */
+  int queued = SDL_GetAudioStreamQueued(stream);
+  if (queued < 0) queued = 0;
+  int want_bytes = additional_amount;
+  if (target_queued - queued > want_bytes) want_bytes = target_queued - queued;
+  /* The docs warn byte counts "might be slightly overestimated"; nothing
+   * promises frame alignment, and a partial frame would permanently swap L/R. */
+  want_bytes = ((want_bytes + frame_bytes - 1) / frame_bytes) * frame_bytes;
+
+  if ((size_t)want_bytes > g_audio_scratch_size) {
+    Uint8 *resized = (Uint8 *)realloc(g_audio_scratch, (size_t)want_bytes);
     if (!resized) return;
     g_audio_scratch = resized;
-    g_audio_scratch_size = (size_t)additional_amount;
+    g_audio_scratch_size = (size_t)want_bytes;
   }
-  fill_audio(g_audio_scratch, additional_amount);
-  SDL_PutAudioStreamData(stream, g_audio_scratch, additional_amount);
+  fill_audio(g_audio_scratch, want_bytes);
+  SDL_PutAudioStreamData(stream, g_audio_scratch, want_bytes);
 }
 #else
 static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
@@ -510,6 +531,13 @@ int main(int argc, char **argv) {
                         SDL_TEXTUREACCESS_STREAMING,
                         SmkDisplayFrameWidth(), kSmkFrameHeight);
   if (!texture) Die("Unable to create the game texture");
+  /* Scale quality is per-texture in SDL3 (the SDL2 SDL_HINT_RENDER_SCALE_QUALITY
+   * render hint is gone), so this must follow texture creation. And the SNES
+   * framebuffer stores RGB in ARGB8888 with the alpha byte left at ZERO: without
+   * the opaque blend mode SDL3 treats every pixel as fully transparent, blends
+   * the whole frame away and presents only the renderer's black clear colour. */
+  snesrecomp_sdl_set_texture_linear(texture, launcher_settings.linear_filter != 0);
+  snesrecomp_sdl_set_texture_opaque(texture);
 
   SDL_Window *secondary_window = NULL;
   SDL_Renderer *secondary_renderer = NULL;
@@ -533,6 +561,9 @@ int main(int argc, char **argv) {
                           SDL_TEXTUREACCESS_STREAMING,
                           SmkDisplayFrameWidth(), kSmkFrameHeight);
     if (!secondary_texture) Die("Unable to create the secondary texture");
+    snesrecomp_sdl_set_texture_linear(secondary_texture,
+                                      launcher_settings.linear_filter != 0);
+    snesrecomp_sdl_set_texture_opaque(secondary_texture);
   }
 
   static uint8_t
@@ -552,7 +583,14 @@ int main(int argc, char **argv) {
   SDL_AudioDeviceID audio = 0;
 #if SNESRECOMP_SDL3
   /* SDL_AudioSpec has no `samples`/`callback` in SDL3: the device is opened as
-   * a stream and the callback is supplied separately. */
+   * a stream and the callback is supplied separately.
+   *
+   * SDL2's SDL_OpenAudioDevice(..., allowed_changes=0) forced the device to our
+   * spec and delivered a FIXED 1024-frame callback. SDL3 picks its own device
+   * buffer and resamples instead; measured here at ~320-frame pulls varying
+   * call to call. SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES does NOT move that on
+   * this backend (verified: pull size unchanged at 1280 bytes), so the cushion
+   * is maintained in the callback instead - see audio_stream_callback. */
   (void)obtained;
   g_audio_stream = SDL_OpenAudioDeviceStream(
       SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &wanted, audio_stream_callback, NULL);
