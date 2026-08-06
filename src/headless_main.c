@@ -1,6 +1,7 @@
 #include "smk_runtime.h"
 #include "smk_display.h"
 
+#include "audio_trace.h"
 #include "common_cpu_infra.h"
 #include "common_rtl.h"
 #include "cpu_state.h"
@@ -543,7 +544,6 @@ int main(int argc, char **argv) {
       memset(audio, 0, (size_t)audio_frames * 2u * sizeof(audio[0]));
     } else {
       audio_primed = 1;
-      if (available < (uint32_t)audio_frames) stats.audio_underruns++;
       RtlRenderAudio(audio, audio_frames, 2);
     }
     collect_audio(&stats, audio, audio_frames);
@@ -580,6 +580,19 @@ int main(int argc, char **argv) {
   uint64_t interp_hits = 0;
   extern void cpu_dispatch_found_totals(uint64_t *, uint64_t *);
   cpu_dispatch_found_totals(&aot_hits, &interp_hits);
+  /* Authoritative underrun count: rtl_render_native's real shortfall
+   * threshold is `frames * ratio + 2` (native samples needed to cover the
+   * request plus one interpolation partner), not the naive `available <
+   * audio_frames` this loop used to test -- that stale threshold both
+   * mismatched the resampler's actual math and predates the resampler no
+   * longer blanking a whole block on shortfall (it now fades only the
+   * unfilled tail). audio_trace_get_stats()->output_underflows is
+   * incremented by rtl_render_native itself at the moment it detects a
+   * real shortfall, so read it directly instead of recomputing the
+   * threshold here. */
+  AudioTraceStats audio_stats;
+  audio_trace_get_stats(&audio_stats);
+  stats.audio_underruns = audio_stats.output_underflows;
   uint32_t audio_samples = g_snes->apu->dsp->sampleWrite;
   int strict_pass =
       frame_limit < 120 || strict_soak_passes(&stats, frame_limit,
