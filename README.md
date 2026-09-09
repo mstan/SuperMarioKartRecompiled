@@ -195,3 +195,11 @@ py -3 -m unittest discover -s tools -p 'test_*.py' -v
 Canonical-ROM HLE and LLE soaks pass the full observed 36,000-frame attract
 command set, including later command `0c` traffic. The qualifying metrics are
 recorded in [SOAK_RESULTS.md](SOAK_RESULTS.md).
+
+## License
+
+PolyForm Noncommercial 1.0.0. See `LICENSE`. Code in this repo is original;
+vendored dependencies under `third_party/` retain their own licenses.
+
+The game ROM and any data extracted from it are **not** in this repo and are
+not licensed for redistribution.
