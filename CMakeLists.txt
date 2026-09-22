@@ -17,8 +17,17 @@ set(SNESRECOMP_ENABLE_MODS ON CACHE BOOL
 # -DSNESRECOMP_BUILD_VERSION=0.1.0 into "0".
 set(SNESRECOMP_BUILD_VERSION "" CACHE STRING
     "Release version stamp baked into crash reports (empty = dev)")
+option(SNESRECOMP_ENABLE_BENCHMARK_PHASES
+    "Enable inclusive aggregate phase timing in finite benchmark output"
+    OFF)
 include(${SNESRECOMP_ROOT}/runner/runner.cmake)
 include(${RECOMP_UI_ROOT}/recomp_ui.cmake)
+
+set(SNESRECOMP_BENCHMARK_HELPER_AVAILABLE OFF)
+if(EXISTS "${SNESRECOMP_ROOT}/runner/src/benchmark.c" AND
+   EXISTS "${SNESRECOMP_ROOT}/runner/src/benchmark.h")
+    set(SNESRECOMP_BENCHMARK_HELPER_AVAILABLE ON)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -94,6 +103,16 @@ endfunction()
 
 configure_smk_target(SuperMarioKartSNESRecompHeadless)
 configure_smk_target(SuperMarioKartSNESRecomp)
+if(SNESRECOMP_BENCHMARK_HELPER_AVAILABLE)
+    target_sources(SuperMarioKartSNESRecompHeadless PRIVATE
+        "${SNESRECOMP_ROOT}/runner/src/benchmark.c")
+    set_property(SOURCE "${SNESRECOMP_ROOT}/runner/src/benchmark.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS
+        SNESRECOMP_BENCHMARK_PHASES=$<AND:$<BOOL:${SNESRECOMP_BENCHMARK_HELPER_AVAILABLE}>,$<BOOL:${SNESRECOMP_ENABLE_BENCHMARK_PHASES}>>)
+endif()
+set_property(SOURCE src/headless_main.c APPEND PROPERTY COMPILE_DEFINITIONS
+    SNESRECOMP_HAS_BENCHMARK_HELPER=$<BOOL:${SNESRECOMP_BENCHMARK_HELPER_AVAILABLE}>
+    SNESRECOMP_BENCHMARK_PHASES=$<AND:$<BOOL:${SNESRECOMP_BENCHMARK_HELPER_AVAILABLE}>,$<BOOL:${SNESRECOMP_ENABLE_BENCHMARK_PHASES}>>)
 # Hosts include "desktop/sdl_compat.h" rather than <SDL.h> so both majors build.
 snesrecomp_target_sdl(SuperMarioKartSNESRecomp)
 recomp_target_launcher_ui(SuperMarioKartSNESRecomp CONSOLE snes)

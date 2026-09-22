@@ -16,6 +16,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef SNESRECOMP_HAS_BENCHMARK_HELPER
+#define SNESRECOMP_HAS_BENCHMARK_HELPER 0
+#endif
+
+#if SNESRECOMP_HAS_BENCHMARK_HELPER
+#include "benchmark.h"
+#endif
+
 static const uint8_t kSmkSha256[32] = {
     0x2a, 0xda, 0x89, 0x19, 0x68, 0x80, 0x87, 0xbe,
     0x60, 0xa6, 0xa4, 0x8c, 0xac, 0xe8, 0xf8, 0x77,
@@ -300,6 +308,96 @@ static int strict_soak_passes(const SoakStats *stats, long frames,
          stats->video_frozen_max <= 1200;
 }
 
+#if SNESRECOMP_HAS_BENCHMARK_HELPER
+static void print_benchmark_json(const SnesRecompBenchmark *benchmark,
+                                 long frames, int verified, int strict_pass,
+                                 int frame_width, const SoakStats *stats,
+                                 uint32_t audio_samples,
+                                 const AudioTraceStats *audio_stats,
+                                 uint64_t aot_hits, uint64_t interp_hits,
+                                 uint64_t interp_insns,
+                                 uint64_t interp_cycles,
+                                 Dsp1 *dsp1) {
+  double seconds = SnesRecompBenchmarkElapsedSeconds(benchmark);
+  double fps = seconds > 0.0 ? (double)frames / seconds : 0.0;
+  fprintf(stdout,
+          "SNESRECOMP_BENCHMARK {"
+          "\"game\":\"smk\","
+          "\"frames\":%ld,"
+          "\"seconds\":%.9f,"
+          "\"fps\":%.3f,",
+          frames, seconds, fps);
+  SnesRecompBenchmarkPrintPhaseJson(stdout, benchmark);
+  fprintf(stdout,
+          ",\"verified\":%s,"
+          "\"strict\":%s,"
+          "\"frame_width\":%d,"
+          "\"state\":{"
+          "\"resume\":\"%06x\","
+          "\"master_cycles\":%llu,"
+          "\"logic_hash\":\"%016llx\","
+          "\"logic_changes\":%llu,"
+          "\"logic_frozen_max\":%llu"
+          "},"
+          "\"video\":{"
+          "\"hash\":\"%016llx\","
+          "\"active_frames\":%llu,"
+          "\"changes\":%llu,"
+          "\"blank_max\":%llu,"
+          "\"frozen_max\":%llu"
+          "},"
+          "\"audio\":{"
+          "\"samples\":%u,"
+          "\"active_frames\":%llu,"
+          "\"peak\":%u,"
+          "\"underruns\":%llu,"
+          "\"silent_max\":%llu,"
+          "\"produced\":%llu,"
+          "\"consumed\":%llu,"
+          "\"dropped\":%llu"
+          "},"
+          "\"dispatch\":{"
+          "\"aot_hits\":%llu,"
+          "\"interp_hits\":%llu"
+          "},"
+          "\"interpreter\":{"
+          "\"insns\":%llu,"
+          "\"cycles\":%llu"
+          "},"
+          "\"dsp1\":{"
+          "\"backend\":\"%s\","
+          "\"reads\":%llu,"
+          "\"writes\":%llu"
+          "}"
+          "}\n",
+          verified ? "true" : "false", strict_pass ? "true" : "false",
+          frame_width, (unsigned)SmkResumePc(),
+          (unsigned long long)g_cpu.master_cycles,
+          (unsigned long long)stats->logic_hash,
+          (unsigned long long)stats->logic_changes,
+          (unsigned long long)stats->logic_frozen_max,
+          (unsigned long long)stats->video_hash,
+          (unsigned long long)stats->video_active_frames,
+          (unsigned long long)stats->video_changes,
+          (unsigned long long)stats->video_blank_max,
+          (unsigned long long)stats->video_frozen_max, audio_samples,
+          (unsigned long long)stats->audio_active_frames, stats->audio_peak,
+          (unsigned long long)stats->audio_underruns,
+          (unsigned long long)stats->audio_silent_max,
+          (unsigned long long)audio_stats->produced,
+          (unsigned long long)audio_stats->consumed,
+          (unsigned long long)audio_stats->dropped,
+          (unsigned long long)aot_hits,
+          (unsigned long long)interp_hits,
+          (unsigned long long)interp_insns,
+          (unsigned long long)interp_cycles,
+          dsp1_firmware_loaded(dsp1) ? "lle" : "hle",
+          (unsigned long long)dsp1_host_reads(dsp1),
+          (unsigned long long)dsp1_host_writes(dsp1));
+  fflush(stdout);
+}
+#endif
+
 static int write_ppm(const char *path, const uint8_t *pixels, int width) {
   if (!path || !path[0]) return 1;
   FILE *stream = fopen(path, "wb");
@@ -392,12 +490,36 @@ int main(int argc, char **argv) {
   if (argc < 2) {
     fprintf(stderr,
             "usage: SuperMarioKartSNESRecompHeadless <smk.sfc> [frames] "
-            "[--input start:duration:hexmask] [--input-file path]\n");
+            "[--input start:duration:hexmask] [--input-file path]\n"
+            "       SuperMarioKartSNESRecompHeadless --benchmark <frames> "
+            "<smk.sfc> [--input start:duration:hexmask] "
+            "[--input-file path]\n");
     return 2;
   }
+  const char *rom_path = argv[1];
   long frame_limit = 600;
   int have_frame_limit = 0;
-  for (int i = 2; i < argc; i++) {
+  int arg_start = 2;
+  if (!strcmp(argv[1], "--benchmark") ||
+      !strcmp(argv[1], "--benchmark-audio")) {
+    if (argc < 4) {
+      fprintf(stderr,
+              "usage: SuperMarioKartSNESRecompHeadless --benchmark "
+              "<frames> <smk.sfc> [--input start:duration:hexmask] "
+              "[--input-file path]\n");
+      return 2;
+    }
+    char *end = NULL;
+    frame_limit = strtol(argv[2], &end, 10);
+    if (!end || *end) {
+      fprintf(stderr, "invalid frame count: %s\n", argv[2]);
+      return 2;
+    }
+    have_frame_limit = 1;
+    rom_path = argv[3];
+    arg_start = 4;
+  }
+  for (int i = arg_start; i < argc; i++) {
     if (!strcmp(argv[i], "--input") && i + 1 < argc) {
       if (!add_input_event(argv[++i])) {
         fprintf(stderr, "invalid --input event\n");
@@ -429,9 +551,9 @@ int main(int argc, char **argv) {
 
   size_t rom_size = 0;
   uint8_t rom_hash[32];
-  uint8_t *rom = read_rom(argv[1], &rom_size, rom_hash);
+  uint8_t *rom = read_rom(rom_path, &rom_size, rom_hash);
   if (!rom) {
-    fprintf(stderr, "unable to read ROM: %s\n", argv[1]);
+    fprintf(stderr, "unable to read ROM: %s\n", rom_path);
     return 2;
   }
   int verified =
@@ -493,6 +615,10 @@ int main(int argc, char **argv) {
   }
   SoakStats stats = {0};
   uint32_t previous_input = 0;
+#if SNESRECOMP_HAS_BENCHMARK_HELPER
+  SnesRecompBenchmark benchmark;
+  SnesRecompBenchmarkBegin(&benchmark);
+#endif
 
   for (long frame = 0; frame < frame_limit; frame++) {
     uint32_t input = input_for_frame((uint64_t)frame);
@@ -500,7 +626,15 @@ int main(int argc, char **argv) {
       fprintf(stderr, "[input] frame=%ld mask=%06x\n", frame, input);
       previous_input = input;
     }
+#if SNESRECOMP_HAS_BENCHMARK_HELPER
+    uint64_t phase_start = SnesRecompBenchmarkPhaseBegin();
+#endif
     (void)RtlRunFrame(input);
+#if SNESRECOMP_HAS_BENCHMARK_HELPER
+    SnesRecompBenchmarkPhaseEnd(&benchmark,
+                                kSnesRecompBenchmarkPhase_GuestFrame,
+                                phase_start);
+#endif
     if (g_fail || !SmkLastLleResult()) {
       fprintf(stderr,
               "smk_native: runtime failure frame=%ld resume=$%06x\n",
@@ -521,7 +655,15 @@ int main(int argc, char **argv) {
       return 5;
     }
     collect_logic(&stats, frame);
+#if SNESRECOMP_HAS_BENCHMARK_HELPER
+    phase_start = SnesRecompBenchmarkPhaseBegin();
+#endif
     SmkDrawPpuFrame();
+#if SNESRECOMP_HAS_BENCHMARK_HELPER
+    SnesRecompBenchmarkPhaseEnd(&benchmark,
+                                kSnesRecompBenchmarkPhase_PpuDraw,
+                                phase_start);
+#endif
     collect_video(&stats, pixels, frame, frame_width);
     if (!trace_wram((uint64_t)frame + 1u)) {
       fprintf(stderr, "smk_native: unable to write WRAM trace\n");
@@ -544,7 +686,15 @@ int main(int argc, char **argv) {
       memset(audio, 0, (size_t)audio_frames * 2u * sizeof(audio[0]));
     } else {
       audio_primed = 1;
+#if SNESRECOMP_HAS_BENCHMARK_HELPER
+      phase_start = SnesRecompBenchmarkPhaseBegin();
+#endif
       RtlRenderAudio(audio, audio_frames, 2);
+#if SNESRECOMP_HAS_BENCHMARK_HELPER
+      SnesRecompBenchmarkPhaseEnd(&benchmark,
+                                  kSnesRecompBenchmarkPhase_AudioRender,
+                                  phase_start);
+#endif
     }
     collect_audio(&stats, audio, audio_frames);
     if (!wav_write(&wav, audio, audio_frames)) {
@@ -555,6 +705,9 @@ int main(int argc, char **argv) {
       return 12;
     }
   }
+#if SNESRECOMP_HAS_BENCHMARK_HELPER
+  SnesRecompBenchmarkEnd(&benchmark);
+#endif
 
   if (!wav_close(&wav)) {
     fprintf(stderr, "smk_native: unable to finalize WAV capture: %s\n",
@@ -579,6 +732,10 @@ int main(int argc, char **argv) {
   uint64_t aot_hits = 0;
   uint64_t interp_hits = 0;
   extern void cpu_dispatch_found_totals(uint64_t *, uint64_t *);
+#if SNESRECOMP_HAS_BENCHMARK_HELPER
+  extern uint64_t interp816_insns_total(void);
+  extern uint64_t interp816_cycles_total(void);
+#endif
   cpu_dispatch_found_totals(&aot_hits, &interp_hits);
   /* Authoritative underrun count: rtl_render_native's real shortfall
    * threshold is `frames * ratio + 2` (native samples needed to cover the
@@ -655,6 +812,12 @@ int main(int argc, char **argv) {
           (unsigned long long)stats.video_changes,
           (unsigned long long)stats.video_blank_max,
           (unsigned long long)stats.video_frozen_max, strict_pass);
+#if SNESRECOMP_HAS_BENCHMARK_HELPER
+  print_benchmark_json(&benchmark, frame_limit, verified, strict_pass,
+                       frame_width, &stats, audio_samples, &audio_stats,
+                       aot_hits, interp_hits, interp816_insns_total(),
+                       interp816_cycles_total(), dsp1);
+#endif
   if (!dump_wram()) {
     fprintf(stderr, "smk_native: unable to write WRAM dump\n");
     free(rom);
