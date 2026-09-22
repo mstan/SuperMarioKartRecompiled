@@ -4,6 +4,7 @@
 #include "cpu_state.h"
 #include "host_report.h"
 #include "host_paths.h"
+#include "host_args.h"
 #include "mod_runtime.h"
 #include "recomp_launcher.h"
 #include "launcher_profile.h"
@@ -141,7 +142,7 @@ static int resolve_rom_and_mods(int argc, char **argv, char *rom_path,
   if (!initial_rom[0]) read_cached_rom(initial_rom, sizeof(initial_rom));
 
   int mods_ready = snes_mod_runtime_initialize_c(
-      "mods", "super-mario-kart-us",
+      SNES_MOD_CATALOG_ROOT, "super-mario-kart-us",
       "2ada8919688087be60a6a48cace8f877add60c45d2e5d09e2442faa55be62a49");
   if (!mods_ready)
     fprintf(stderr, "SNES mods unavailable: %s\n",
@@ -481,6 +482,25 @@ int main(int argc, char **argv) {
   host_report_init("Super Mario Kart", kBuildVersion);
   char rom_path[1024] = {0};
   RecompLauncherCSettings launcher_settings;
+  /* The command line is engine-owned; see snesrecomp/runner/src/host_args.h.
+   * This host knew no flags at all and read the ROM straight out of argv[1],
+   * so `--no-launcher` was taken to BE the ROM path and the game refused to
+   * start. Parsing happens once, here; the resolver below still receives the
+   * ROM as argv[1]. */
+  const char *program_path = (argc >= 1) ? argv[0] : NULL;
+  SnesrecompHostArgs host_args;
+  if (!snesrecomp_host_args_parse(&argc, &argv, &host_args)) return 2;
+  if (host_args.help) {
+    snesrecomp_host_args_usage(program_path, NULL);
+    return 0;
+  }
+  if (!snesrecomp_host_args_reject_unknown(argc, argv, program_path, NULL))
+    return 2;
+  static char *rom_argv[2];
+  rom_argv[0] = (char *)(program_path ? program_path : "");
+  rom_argv[1] = (char *)(host_args.rom ? host_args.rom : NULL);
+  argv = rom_argv;
+  argc = host_args.rom ? 2 : 1;
   if (!resolve_rom_and_mods(argc, argv, rom_path, sizeof(rom_path),
                             &launcher_settings))
     return 1;
