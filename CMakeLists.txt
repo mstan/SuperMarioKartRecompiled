@@ -103,11 +103,9 @@ if(SNESRECOMP_BUILD_VERSION)
         SNESRECOMP_BUILD_VERSION="${SNESRECOMP_BUILD_VERSION}")
 endif()
 
-set(SMK_PRELOADED_MODS "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded")
-if(EXISTS "${SMK_PRELOADED_MODS}/packages")
-    add_custom_command(TARGET SuperMarioKartSNESRecomp POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${SMK_PRELOADED_MODS}"
-            "$<TARGET_FILE_DIR:SuperMarioKartSNESRecomp>/mods"
-        COMMENT "Preloading the Super Mario Kart mod catalog")
-endif()
+# The framework owns mod-catalog staging and refuses to configure a project
+# whose catalog no target declared -- which is what the hand-rolled
+# copy_directory block below amounted to, so the viewports package would never
+# have reached the Mods page in a release zip.
+snesrecomp_target_mod_catalog(SuperMarioKartSNESRecomp
+    "${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded")
