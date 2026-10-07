@@ -49,6 +49,12 @@ if [ -n "$PROFILE_MANIFEST" ]; then
     exit 2
   fi
   PROFILE_ARGS=(--profile-manifest "$PROFILE_MANIFEST")
+  # The committed default profile predates ROM identity fields. Bind only
+  # this default to the canonical ROM already verified above; an explicitly
+  # supplied custom manifest must carry its own identity.
+  if [ -z "${SNESRECOMP_PROFILE_MANIFEST+x}" ]; then
+    PROFILE_ARGS+=(--legacy-profile-rom-sha256 "$EXPECTED_SHA256")
+  fi
 fi
 
 if [ "$ANALYSIS_BACKEND" = native ]; then

@@ -55,11 +55,16 @@ list(REMOVE_ITEM SNESRECOMP_RUNNER_SOURCES
 
 # The headless host keeps its own host_report stubs: it links no SDL, and
 # host_report.c includes desktop/sdl_compat.h.
+set(SMK_HEADLESS_RUNNER_SOURCES ${SNESRECOMP_RUNNER_SOURCES})
+list(REMOVE_ITEM SMK_HEADLESS_RUNNER_SOURCES
+    "${SNESRECOMP_ROOT}/runner/src/snes_savestate_menu.c"
+    "${SNESRECOMP_ROOT}/runner/src/snes_osd.c")
 add_executable(SuperMarioKartSNESRecompHeadless
-    ${SNESRECOMP_RUNNER_SOURCES}
+    ${SMK_HEADLESS_RUNNER_SOURCES}
     ${SMK_GEN_SOURCES}
     src/headless_host.c
     src/headless_main.c
+    src/smk_snapshot_check.c
     src/smk_runtime.c
 )
 

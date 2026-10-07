@@ -1,5 +1,6 @@
 #include "smk_runtime.h"
 #include "smk_display.h"
+#include "smk_snapshot_check.h"
 
 #include "audio_trace.h"
 #include "common_cpu_infra.h"
@@ -365,6 +366,7 @@ static void print_benchmark_json(const SnesRecompBenchmark *benchmark,
           "\"cycles\":%llu"
           "},"
           "\"dsp1\":{"
+          "\"build_implementation\":\"%s\","
           "\"backend\":\"%s\","
           "\"reads\":%llu,"
           "\"writes\":%llu"
@@ -391,6 +393,7 @@ static void print_benchmark_json(const SnesRecompBenchmark *benchmark,
           (unsigned long long)interp_hits,
           (unsigned long long)interp_insns,
           (unsigned long long)interp_cycles,
+          dsp1_build_implementation(),
           dsp1_firmware_loaded(dsp1) ? "lle" : "hle",
           (unsigned long long)dsp1_host_reads(dsp1),
           (unsigned long long)dsp1_host_writes(dsp1));
@@ -499,6 +502,8 @@ int main(int argc, char **argv) {
   const char *rom_path = argv[1];
   long frame_limit = 600;
   int have_frame_limit = 0;
+  const char *snapshot_check_directory = NULL;
+  const char *snapshot_rejected_file = NULL;
   int arg_start = 2;
   if (!strcmp(argv[1], "--benchmark") ||
       !strcmp(argv[1], "--benchmark-audio")) {
@@ -531,6 +536,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "unable to load input file: %s\n", path);
         return 2;
       }
+    } else if (!strcmp(argv[i], "--snapshot-self-test-dir") && i + 1 < argc) {
+      snapshot_check_directory = argv[++i];
+    } else if (!strcmp(argv[i], "--snapshot-reject") && i + 1 < argc) {
+      snapshot_rejected_file = argv[++i];
     } else if (!have_frame_limit) {
       char *end = NULL;
       frame_limit = strtol(argv[i], &end, 10);
@@ -546,6 +555,10 @@ int main(int argc, char **argv) {
   }
   if (frame_limit < 1 || frame_limit > 1000000) {
     fprintf(stderr, "frames must be between 1 and 1000000\n");
+    return 2;
+  }
+  if (snapshot_rejected_file && !snapshot_check_directory) {
+    fprintf(stderr, "--snapshot-reject requires --snapshot-self-test-dir\n");
     return 2;
   }
 
@@ -575,6 +588,14 @@ int main(int argc, char **argv) {
   RtlRegisterGame(SmkGameInfo());
   if (!SnesInit(rom, (int)rom_size)) {
     fprintf(stderr, "snesrecomp rejected the ROM\n");
+    free(rom);
+    return 3;
+  }
+  Dsp1 *initialized_dsp1 = g_snes->cart->dsp1;
+  if (!initialized_dsp1 ||
+      (!dsp1_firmware_loaded(initialized_dsp1) &&
+       !dsp1_hle_active(initialized_dsp1))) {
+    fprintf(stderr, "smk_native: selected DSP-1 build is not ready\n");
     free(rom);
     return 3;
   }
@@ -714,6 +735,11 @@ int main(int argc, char **argv) {
             wav_path);
     free(rom);
     return 13;
+  }
+  if (snapshot_check_directory &&
+      !SmkSnapshotCheck(snapshot_check_directory, snapshot_rejected_file)) {
+    free(rom);
+    return 14;
   }
   Dsp1 *dsp1 = g_snes->cart->dsp1;
   if (!dsp1 || dsp1_hle_failed(dsp1) ||
