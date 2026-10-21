@@ -36,8 +36,12 @@ disable profile roots.
 DSP-1 firmware is not committed. The runner searches
 `SNESRECOMP_DSP1_ROM`, `dsp1b.rom`, `dsp1.rom`, `dsp1.bin`, and the same names
 under `firmware/` in the LLE build. Select the implementation at configure time
-with `-DSNESRECOMP_DSP1_IMPL=LLE` (default) or
-`-DSNESRECOMP_DSP1_IMPL=HLE`, using separate build directories. LLE requires
+with `-DSNESRECOMP_DSP1_IMPL=LLE` or
+`-DSNESRECOMP_DSP1_IMPL=HLE` (this title's default), using separate build
+directories. The title explicitly keeps its established firmware-free HLE
+behavior; the shared engine's default remains LLE. Adding a firmware file no
+longer changes implementations: select LLE when configuring a reference build.
+LLE requires
 firmware; missing firmware fails the headless preflight. HLE ignores external
 firmware and the firmware-free backend handles SMK's
 firmware-verified command set (`00`, `02`, `04`, `06`, `08`, `0a`, `0c`,

@@ -150,3 +150,32 @@ Private evidence locations under this title worktree:
 state/readiness/progression checks pass, but accepted visual/audio behavior,
 race completion coverage and a performance benefit outside host noise remain
 unproven. No repeat benchmark or open-ended difference investigation was run.
+
+## 2026-10-21 follow-up
+
+Fresh LLE/HLE builds against framework `38dab07b1db3b78533907e948c75e792254e5509`
+(PR #150 plus main `e92e19e`) pass the 5,001-frame route twice each. RAM, final
+video and complete WAV captures match exactly between repeats within each
+backend. Both produce 2,668,912 native audio samples with zero underruns.
+Public disk/memory round trips pass, as does rejection of actual opposite-
+backend snapshots in both directions. Real-firmware and protocol suites pass
+all 6 LLE / 5 HLE tests. No commercial ROM is included in this evidence.
+
+The headless target now omits desktop-only SDL trace/replay writers introduced
+by newer engine sources. SMK explicitly defaults to HLE to retain its existing
+firmware-free behavior; `-DSNESRECOMP_DSP1_IMPL=LLE` still builds the reference.
+Removing the explicit backend cache setting selects HLE; rebuilding changes no
+compiled objects. With no firmware present, HLE starts and LLE refuses with
+exit 3. Adding firmware to an HLE build never changes its backend.
+
+At frames 3500/4000/4500/5000 the backend pairs differ by
+0/369/1495/1487 pixels. All differences are below row 111 in these 256x224
+captures (map racers); the upper race view and pause/retry menus agree. This
+corrects the earlier top/bottom attribution above for the same native frames.
+The 40-70 second audio comparison has zero alignment lag/drift and spectral
+correlation 0.943/0.942; it is not a listening test or proof of exact audio.
+
+Lap completion, results/next-race progression and a clean-host performance
+measurement remain unverified. Another compiler job was active during these
+correctness runs, so no new speedup is claimed. Build-time selection does not
+change the pre-existing DSP math; this is still a draft qualification.

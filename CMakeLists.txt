@@ -8,6 +8,10 @@ set(RECOMP_UI_ROOT "${CMAKE_SOURCE_DIR}/recomp-ui" CACHE PATH
     "Path to the recomp-ui checkout used by this game")
 set(SNESRECOMP_SDL_BACKEND "SDL3" CACHE STRING
     "Desktop SDL backend (SDL3 or SDL2)")
+# Preserve this title's established firmware-free build. The engine defaults
+# to LLE; accuracy/reference builds select LLE explicitly in a separate cache.
+set(SNESRECOMP_DSP1_IMPL "HLE" CACHE STRING
+    "Super Mario Kart DSP-1 implementation (HLE or LLE)")
 set(SNESRECOMP_ENABLE_MODS ON CACHE BOOL
     "Enable Super Mario Kart's built-in mod catalog" FORCE)
 
@@ -57,6 +61,8 @@ list(REMOVE_ITEM SNESRECOMP_RUNNER_SOURCES
 # host_report.c includes desktop/sdl_compat.h.
 set(SMK_HEADLESS_RUNNER_SOURCES ${SNESRECOMP_RUNNER_SOURCES})
 list(REMOVE_ITEM SMK_HEADLESS_RUNNER_SOURCES
+    "${SNESRECOMP_ROOT}/runner/src/diagnostics/trace_writer.c"
+    "${SNESRECOMP_ROOT}/runner/src/diagnostics/replay_writer.c"
     "${SNESRECOMP_ROOT}/runner/src/snes_savestate_menu.c"
     "${SNESRECOMP_ROOT}/runner/src/snes_osd.c")
 add_executable(SuperMarioKartSNESRecompHeadless
