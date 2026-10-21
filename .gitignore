@@ -1,4 +1,7 @@
 build/
+/build-lle/
+/build-hle/
+/build-generated/
 saves/
 src/gen/
 *.sfc

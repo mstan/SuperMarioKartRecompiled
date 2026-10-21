@@ -10,6 +10,8 @@
 #include "launcher_profile.h"
 #include "sha256.h"
 #include "snes/snes.h"
+#include "snes/cart.h"
+#include "snes/dsp1.h"
 #include "smk_display.h"
 #include "spc_player.h"
 #include "types.h"
@@ -529,6 +531,12 @@ int main(int argc, char **argv) {
 
   RtlRegisterGame(SmkGameInfo());
   if (!SnesInit(rom, (int)rom_size)) Die("SNESRecomp rejected the ROM");
+  Dsp1 *initialized_dsp1 = g_snes->cart->dsp1;
+  if (!initialized_dsp1 ||
+      (!dsp1_firmware_loaded(initialized_dsp1) &&
+       !dsp1_hle_active(initialized_dsp1)))
+    Die("The LLE DSP-1 build requires firmware. Set SNESRECOMP_DSP1_ROM "
+        "to your DSP-1 firmware file, or rebuild with SNESRECOMP_DSP1_IMPL=HLE.");
   RtlReadSram();
 
   SmkViewportMode initial_mode =
@@ -762,6 +770,9 @@ int main(int argc, char **argv) {
       uint32_t input = player1 | (player2 << 12) |
                        (active_controllers << 30);
       (void)RtlRunFrame(input);
+      if (dsp1_hle_failed(g_snes->cart->dsp1))
+        Die("The HLE DSP-1 build encountered an unsupported command. "
+            "Use the LLE build with DSP-1 firmware for this route.");
       if (g_fail || !SmkLastLleResult()) {
         extern uint32_t g_interp816_cur_pc;
         fprintf(stderr,

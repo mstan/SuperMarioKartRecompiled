@@ -35,8 +35,15 @@ disable profile roots.
 
 DSP-1 firmware is not committed. The runner searches
 `SNESRECOMP_DSP1_ROM`, `dsp1b.rom`, `dsp1.rom`, `dsp1.bin`, and the same names
-under `firmware/`. A found image always selects the instruction-level LLE
-backend. Without one, the firmware-free HLE backend handles SMK's
+under `firmware/` in the LLE build. Select the implementation at configure time
+with `-DSNESRECOMP_DSP1_IMPL=LLE` or
+`-DSNESRECOMP_DSP1_IMPL=HLE` (this title's default), using separate build
+directories. The title explicitly keeps its established firmware-free HLE
+behavior; the shared engine's default remains LLE. Adding a firmware file no
+longer changes implementations: select LLE when configuring a reference build.
+LLE requires
+firmware; missing firmware fails the headless preflight. HLE ignores external
+firmware and the firmware-free backend handles SMK's
 firmware-verified command set (`00`, `02`, `04`, `06`, `08`, `0a`, `0c`,
 `10`, `18`, `20`, `28`, and `80`) and stops loudly on any unverified command.
 
@@ -71,8 +78,9 @@ Set `SNESRECOMP_NO_LAUNCHER=1` to bypass recomp-ui for automated desktop runs.
 The headless native host uses the exact generated/AOT dispatch table with
 interpreter fallback for uncovered entries. It verifies the clean ROM hash,
 drives NMI/IRQ and PPU/HDMA at finite frame boundaries, preserves its
-continuation in savestates, and uses firmware-free DSP-1 HLE unless a firmware
-image is found. Set `SNESRECOMP_FRAME_DUMP` to write the final PPM. The default
+continuation in savestates, and uses the DSP-1 implementation selected when
+built. Benchmark JSON records both `dsp1.build_implementation` and the active
+`dsp1.backend`. Set `SNESRECOMP_FRAME_DUMP` to write the final PPM. The default
 is 256x224; set `SNESRECOMP_WIDESCREEN=1` for a 342x224 16:9 capture or
 `SNESRECOMP_WIDESCREEN=21:9` for a 448x224 capture. Generated C is derived from
 copyrighted ROM data and is ignored by git.
@@ -127,19 +135,22 @@ a derivative generated from that same image. Such a run always reports
 Build the finite, headless interpreter runner:
 
 ```powershell
-.\tools\build_lle_ref.ps1
+.\tools\build_lle_ref.ps1 -Dsp1Impl LLE
+.\tools\build_lle_ref.ps1 -Dsp1Impl HLE
 ```
 
 After staging the verified game ROM, run the firmware-free DSP-1 soak:
 
 ```powershell
-py -3 .\tools\soak_hle.py
+py -3 .\tools\soak_hle.py `
+  --runner .\snesrecomp\build\cosim-dsp1-ref-hle\smw_cosim_ref.exe
 ```
 
 Run the LLE floor with either supplied firmware layout:
 
 ```powershell
-py -3 .\tools\soak_lle.py --firmware E:\Downloads\dsp1.rom
+py -3 .\tools\soak_lle.py --firmware .\dsp1.rom `
+  --runner .\snesrecomp\build\cosim-dsp1-ref-lle\smw_cosim_ref.exe
 ```
 
 The default is 36,000 frames. Reports under `soak-results/hle/` or
@@ -157,8 +168,11 @@ enabled derivative is labeled `DEVELOPMENT PASS` and can never qualify.
 Run the complete native attract soak against each DSP-1 backend:
 
 ```powershell
-py -3 .\tools\soak_native.py --backend hle
-py -3 .\tools\soak_native.py --backend lle --firmware E:\Downloads\dsp1.rom
+py -3 .\tools\soak_native.py --backend hle `
+  --runner .\build-hle\SuperMarioKartSNESRecompHeadless.exe
+py -3 .\tools\soak_native.py --backend lle `
+  --runner .\build-lle\SuperMarioKartSNESRecompHeadless.exe `
+  --firmware .\dsp1.rom
 ```
 
 The validator independently checks the native strict metrics and requires the
