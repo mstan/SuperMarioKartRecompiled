@@ -777,12 +777,10 @@ int main(int argc, char **argv) {
           &pip_controls, &race, player1 | (player2 << 12));
       player1 = mapped & 0xfff;
       player2 = (mapped >> 12) & 0xfff;
-      if (g_input_record && player1) {
-        fprintf(g_input_record, "%ld:1:%03x\n", frames, player1);
-        fflush(g_input_record);
-      }
-      if (g_input_record && player2) {
-        fprintf(g_input_record, "%ld:2:%03x\n", frames, player2);
+      if (g_input_record && mapped) {
+        /* The replay format is start:duration:packed mask. Keep both ports
+         * in this one-frame sample, after presentation input mapping. */
+        fprintf(g_input_record, "%ld:1:%06x\n", frames, mapped);
         fflush(g_input_record);
       }
       uint32_t active_controllers =
