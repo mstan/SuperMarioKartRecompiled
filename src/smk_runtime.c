@@ -5,6 +5,7 @@
 #include "snes/dma.h"
 #include "snes/interp_bridge.h"
 #include "snes/ppu.h"
+#include "snes/ppu_legacy.h"
 #include "snes/saveload.h"
 #include "snes/snes.h"
 
@@ -13,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 enum {
   kMasterClocksPerFrame = 1364u * 262u,
@@ -52,6 +54,236 @@ static uint8_t s_race_irq_valid;
 static bool s_widescreen_enabled;
 static uint8_t s_widescreen_extra;
 static uint32_t s_load_generation;
+
+/* An elective presentation owns a detached PPU picture. The normal raster,
+ * OAM admission/status, HDMA and guest state continue to run exactly once.
+ * Only this private picture uses the shared overlay extraction renderer. */
+typedef struct SmkPipPicture {
+  Ppu ppu;
+  uint32_t world[kSmkMaximumWidth * kSmkFrameHeight];
+  uint32_t bg_hud[kSmkMaximumWidth * kSmkFrameHeight];
+  uint32_t obj_hud[kSmkMaximumWidth * kSmkFrameHeight];
+  uint32_t rank[kSmkNativeWidth * kSmkViewportHeight];
+  uint32_t image[kSmkMaximumWidth * kSmkPipMaximumHeight];
+  int16_t matrix[kSmkViewportHeight][8];
+  uint8_t mode[kSmkViewportHeight];
+  uint8_t last_registers[PPU_SAVESTATE_REGS_SIZE];
+  int lower, ready, last_ground;
+} SmkPipPicture;
+static SmkPipPicture *s_pip;
+
+static void pip_picture_begin(void) {
+  SmkRacePresentation race = SmkRacePresentationState();
+  if (s_pip) s_pip->ready = 0;
+  if (SmkDisplayGetMode() != kSmkViewportPip || !race.gameplay ||
+      !race.single_player) return;
+  if (!s_pip) s_pip = (SmkPipPicture *)calloc(1, sizeof(*s_pip));
+  if (!s_pip) return;
+  SmkPipPicture *p = s_pip;
+  memcpy(&p->ppu, g_ppu, sizeof(p->ppu));
+  PpuClearOverlayBindings(&p->ppu);
+  PpuSetExtraSpace(&p->ppu, (kSmkMaximumWidth - kSmkNativeWidth) / 2);
+  PpuBeginDrawing(&p->ppu, (uint8_t *)p->world,
+                  kSmkMaximumWidth * 4, kPpuRenderFlags_NewRenderer);
+  PpuBindOverlaySurface(&p->ppu, kPpuOverlaySource_Bg2,
+                        (uint8_t *)p->bg_hud, kSmkMaximumWidth * 4);
+  PpuBindOverlaySurface(&p->ppu, kPpuOverlaySource_Obj,
+                        (uint8_t *)p->obj_hud, kSmkMaximumWidth * 4);
+  PpuSetOverlayCapture(&p->ppu, kPpuOverlaySource_Bg2, -96, 0,
+                       kSmkMaximumWidth, kSmkFrameHeight,
+                       kPpuOverlayFlag_RemoveFromGame);
+  PpuSetOverlayCapture(&p->ppu, kPpuOverlaySource_Obj, -96, 0,
+                       kSmkMaximumWidth, kSmkFrameHeight,
+                       kPpuOverlayFlag_RemoveFromGame);
+  /* Race OAM 0..7 holds standings, 8..15 is Lakitu/the start cloud,
+   * 16..23 holds counters, 24..27 carries transient race/menu text, and
+   * 124..127 is the cursor reserve. Only persistent counters are extracted;
+   * Lakitu, dialog text/cursors and racers keep their native relative layout.
+   * Hidden HUD X values with bit 8 set must remain negative, rather than
+   * becoming a spurious rank column in the widened right margin. */
+  PpuSetOverlayOamRange(&p->ppu, 16, 8);
+  uint8_t right_hints[16];
+  memset(right_hints, 255, sizeof(right_hints));
+  memset(right_hints, 0, 3);
+  right_hints[3] = 0xf0;
+  right_hints[15] = 0x0f;
+  PpuWsSetOamRightHints(&p->ppu, right_hints);
+  p->lower = race.driver_lower;
+  p->last_ground = -1;
+  memset(p->rank, 0, sizeof(p->rank));
+  memset(p->mode, 0, sizeof(p->mode));
+  p->ready = 1;
+}
+
+static void pip_picture_line(int line) {
+  SmkPipPicture *p = s_pip;
+  if (!p || !p->ready || !line) return;
+  int y = line - 1 - p->lower * kSmkViewportHeight;
+  if (y < 0 || y >= kSmkViewportHeight) return;
+  memcpy(&p->ppu, g_ppu, PPU_SAVESTATE_REGS_SIZE);
+  memcpy(p->ppu.oam, g_ppu->oam, sizeof(p->ppu.oam));
+  memcpy(p->ppu.highOam, g_ppu->highOam, sizeof(p->ppu.highOam));
+  p->mode[y] = PPU_forcedBlank(g_ppu) ? 0xff : PPU_mode(g_ppu);
+  memcpy(p->matrix[y], g_ppu->m7matrix, sizeof(p->matrix[y]));
+  if (p->mode[y] == 7) {
+    p->last_ground = y;
+    memcpy(p->last_registers, g_ppu, sizeof(p->last_registers));
+    /* SMK draws the large position digit with two HDMA color windows, not
+     * sprites. Export that native mask as an additive HUD plane, then omit
+     * its color addition from the independent world picture. */
+    bool rank_window1 = g_ppu->window1left > g_ppu->window1right ||
+        (g_ppu->window1left >= 216 && g_ppu->window1right <= 255);
+    bool rank_window2 = g_ppu->window2left > g_ppu->window2right ||
+        (g_ppu->window2left >= 216 && g_ppu->window2right <= 255);
+    if (y >= 72 && rank_window1 && rank_window2 &&
+        GET_WINDOW_FLAGS(g_ppu, 5) == 0x0a &&
+        !(g_ppu->wbgobjlog & (3u << 10)) &&
+        g_ppu->cgwsel == 0x10 && (g_ppu->cgadsub & 1) &&
+        !(g_ppu->cgadsub & 0xc0)) {
+      unsigned brightness = PPU_brightness(g_ppu);
+      unsigned r = PPU_fixedColorR(g_ppu) * 255u * brightness / (31u * 15u);
+      unsigned g = PPU_fixedColorG(g_ppu) * 255u * brightness / (31u * 15u);
+      unsigned b = PPU_fixedColorB(g_ppu) * 255u * brightness / (31u * 15u);
+      for (int x = 0; x < kSmkNativeWidth; ++x) {
+        if ((x >= g_ppu->window1left && x <= g_ppu->window1right) ||
+            (x >= g_ppu->window2left && x <= g_ppu->window2right))
+          p->rank[y * kSmkNativeWidth + x] =
+              0xff000000u | (r << 16) | (g << 8) | b;
+      }
+      p->ppu.cgadsub = 0;
+    }
+  }
+  ppu_runLine(&p->ppu, line);
+}
+
+static void pip_blit(SmkPipPicture *p, int width, int height,
+                      const uint32_t *source, int pitch,
+                      int sx, int sy, int sw, int sh,
+                      int dx, int dy, int dw, int dh, int additive) {
+  if (dw <= 0 || dh <= 0) return;
+  for (int y = 0; y < dh; ++y) {
+    if (y + dy < 0 || y + dy >= height) continue;
+    const uint32_t *row = source + (sy + y * sh / dh) * pitch;
+    for (int x = 0; x < dw; ++x) {
+      if (x + dx < 0 || x + dx >= width) continue;
+      uint32_t color = row[sx + x * sw / dw];
+      if (!(color >> 24)) continue;
+      uint32_t *dst = &p->image[(y + dy) * width + x + dx];
+      if (!additive) { *dst = color; continue; }
+      uint32_t out = 0;
+      for (unsigned shift = 0; shift < 24; shift += 8) {
+        unsigned c = ((*dst >> shift) & 255) + ((color >> shift) & 255);
+        out |= (c > 255 ? 255 : c) << shift;
+      }
+      *dst = out;
+    }
+  }
+}
+
+const uint32_t *SmkComposePipPicture(int output_width, int output_height,
+                                    int *width, int *height) {
+  SmkPipPicture *p = s_pip;
+  if (!p || !p->ready || p->last_ground < 64 ||
+      output_width <= 0 || output_height <= 0) return NULL;
+  /* A roughly 192-row camera keeps a stable world scale as the window widens.
+   * Preserve all 256 native columns, up to the shared 96-column side budget.
+   * Beyond that budget a wider window reveals less vertical field instead of
+   * cropping native columns or changing sprite/pixel proportions. */
+  int64_t requested_width =
+      (int64_t)output_width * 192 * 6 / (output_height * 7LL);
+  int w = requested_width > kSmkMaximumWidth ? kSmkMaximumWidth
+                                            : (int)requested_width;
+  w = (w + 1) & ~1;
+  if (w < kSmkNativeWidth) w = kSmkNativeWidth;
+  if (w > kSmkMaximumWidth) w = kSmkMaximumWidth;
+  int h = (int)(((int64_t)w * 7 * output_height + output_width * 3LL) /
+                 (output_width * 6LL));
+  if (h < kSmkViewportHeight || h > kSmkPipMaximumHeight) return NULL;
+  int offset = (h - kSmkViewportHeight) * 3 / 4;
+  int left = (kSmkMaximumWidth - w) / 2;
+  int base = p->lower * kSmkViewportHeight;
+  int last = p->last_ground;
+  /* The affine coefficients emitted by DSP-1 raster projection are K/(y-H).
+   * Fit inverse norm on the existing contiguous lower ground rows. Only the
+   * new field uses this continuation; every native world row stays untouched. */
+  double n = 0, sy = 0, sz = 0, syy = 0, syz = 0;
+  for (int y = 48; y <= last; ++y) {
+    if (p->mode[y] != 7) continue;
+    double norm2 = 0;
+    for (int i = 0; i < 4; ++i)
+      norm2 += (double)p->matrix[y][i] * p->matrix[y][i];
+    if (norm2 < 1) continue;
+    double z = 1.0 / sqrt(norm2);
+    n++; sy += y; sz += z; syy += y * y; syz += y * z;
+  }
+  double denominator = n * syy - sy * sy;
+  double slope = denominator > 0 ? (n * syz - sy * sz) / denominator : 0;
+  double intercept = n > 0 ? (sz - slope * sy) / n : 0;
+  double reference = slope * last + intercept;
+  if (n < 16 || slope <= 0 || reference <= 0) return NULL;
+  /* Native camera state for the last real ground row was preserved before
+   * the guest's forced-blank screen separator. No replay/guest state changes. */
+  memcpy(&p->ppu, p->last_registers, sizeof(p->last_registers));
+  p->ppu.bgmode = 7;
+  p->ppu.screenEnabled[0] = 1;
+  p->ppu.screenEnabled[1] = 0;
+  p->ppu.cgadsub = 0;
+  p->ppu.cgwsel = 0x30;
+  /* This buffer row is scratch for pure legacy composition, without sprite
+   * evaluation, status updates, raster callbacks or HDMA advancement. */
+  uint8_t *saved_buffer = p->ppu.renderBuffer;
+  uint32_t scratch[kSmkMaximumWidth];
+  uint32_t sky = p->world[base * kSmkMaximumWidth + 96];
+  unsigned best = 0;
+  for (int x = 96; x < 352; ++x) {
+    unsigned count = 0;
+    uint32_t color = p->world[base * kSmkMaximumWidth + x];
+    for (int q = 96; q < 352; ++q)
+      count += p->world[base * kSmkMaximumWidth + q] == color;
+    if (count > best) { best = count; sky = color; }
+  }
+  for (int y = 0; y < h; ++y) {
+    int native_y = y - offset;
+    uint32_t *row = p->image + y * w;
+    if (native_y < 0) {
+      for (int x = 0; x < w; ++x) row[x] = sky;
+    } else if (native_y <= last) {
+      memcpy(row, p->world + (base + native_y) * kSmkMaximumWidth + left,
+             w * sizeof(uint32_t));
+    } else {
+      double divisor = slope * native_y + intercept;
+      double scale = slope > 0 && divisor > 0 ? reference / divisor : 1;
+      for (int i = 0; i < 4; ++i)
+        p->ppu.m7matrix[i] = (int16_t)lround(p->matrix[last][i] * scale);
+      /* Run at line 1 and compensate the Mode7 vertical scroll, so the pure
+       * renderer writes one bounded scratch row and samples native_y+1. */
+      p->ppu.m7matrix[7] = (int16_t)(p->matrix[last][7] + base + native_y);
+      p->ppu.renderBuffer = (uint8_t *)scratch;
+      ppu_draw_whole_line_legacy(&p->ppu, 1);
+      memcpy(row, scratch + left, w * sizeof(uint32_t));
+    }
+  }
+  p->ppu.renderBuffer = saved_buffer;
+  int margin = h * 6 / 224 + 1;
+  int unit = h;
+#define HUD_SIZE(n) (((n) * unit + 112) / 224)
+  int source_y = base;
+  /* Only actual graphics rectangles are promoted: no opaque blank BG2 tiles
+   * from the native top edge can become an uneven black bar. */
+  pip_blit(p,w,h,p->bg_hud,kSmkMaximumWidth,96+144,source_y+4,32,24,
+            (w-HUD_SIZE(32))/2,margin,HUD_SIZE(32),HUD_SIZE(24),0);
+  pip_blit(p,w,h,p->bg_hud,kSmkMaximumWidth,96+176,source_y+4,80,24,
+            w-margin-HUD_SIZE(80),margin,HUD_SIZE(80),HUD_SIZE(24),0);
+  pip_blit(p,w,h,p->obj_hud,kSmkMaximumWidth,96+176,source_y+80,48,24,
+            w-margin-HUD_SIZE(88),h-margin-HUD_SIZE(24),
+            HUD_SIZE(48),HUD_SIZE(24),0);
+  pip_blit(p,w,h,p->rank,kSmkNativeWidth,216,72,40,36,
+            w-margin-HUD_SIZE(40),h-margin-HUD_SIZE(36),
+            HUD_SIZE(40),HUD_SIZE(36),1);
+#undef HUD_SIZE
+  *width = w; *height = h;
+  return p->image;
+}
 
 static bool raster_trace_enabled(void) {
   static bool initialized;
@@ -363,6 +595,7 @@ void SmkDrawPpuFrame(void) {
     }
   }
   dma_startDma(g_dma, s_frame_hdmaen, true);
+  pip_picture_begin();
   for (int channel = 0; channel < 8; channel++) {
     active[channel] = g_dma->channel[channel].hdmaActive;
     if (active[channel])
@@ -398,6 +631,7 @@ void SmkDrawPpuFrame(void) {
       }
     }
     ppu_runLine(g_ppu, line);
+    pip_picture_line(line);
     for (int channel = 0; channel < 8; channel++) {
       if (active[channel]) SimpleHdma_DoLine(&channels[channel]);
     }
@@ -488,10 +722,12 @@ static void state_loaded(uint32_t version) {
   g_snes->beamMasterLast = g_cpu.master_cycles;
   interp_bridge_set_master_deadline(0);
   s_load_generation++;
+  if (s_pip) s_pip->ready = 0;
 }
 
 static void session_reset(void) {
   s_load_generation++;
+  if (s_pip) s_pip->ready = 0;
   s_initialized = false;
   s_resume_pc = 0;
   s_next_frame_master = 0;

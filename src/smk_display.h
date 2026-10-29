@@ -25,6 +25,7 @@ enum {
   kSmkMaximumWidth = kSmk21x9Width,
   kSmkFrameHeight = 224,
   kSmkViewportHeight = 112,
+  kSmkPipMaximumHeight = 512,
 };
 
 typedef struct SmkDisplayRect {

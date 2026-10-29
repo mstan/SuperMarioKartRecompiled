@@ -61,12 +61,20 @@ The desktop build opens the shared recomp-ui launcher, verifies the selected
 ROM, and exposes the preloaded Mods catalog. The viewport feature can preserve
 the original stacked screen, automatically switch to two side-by-side gameplay
 views, show only the driver view, or put the secondary screen in a small
-top-right picture in picture. In picture in picture, press SNES X (keyboard S)
+top-left picture in picture. In picture in picture, press SNES X (keyboard S)
 to cycle Map, Rear view, and Off once per press. Select keeps its native behavior.
 Real two-player races keep both full-sized views; menus keep the full picture.
-Each race view keeps the original pixel proportions, including sprites, HUD
-and terrain, so the half-height surfaces
-produce wider, shorter windows. Menus always return to one full-height view,
+The Driver and Dual layouts keep the original pixel proportions throughout
+each half-height surface, producing wider, shorter windows. Picture in picture
+instead fills the current window with an adaptive primary camera and a smaller,
+separately placed HUD. It retains every native camera row, adds ambient sky
+above and continues the projected track below. The extra track is presentation
+only: the guest keeps its original object projection and culling, so the added
+near-track strip does not invent objects outside the native camera. Sprites keep
+their original pixel proportions. The main camera adapts on resize up to the
+shared 96-column margin budget; beyond that it reduces vertical field. Extreme
+windows requiring fewer than 112 or more than 512 logical rows safely return
+to the proportional native view. Menus always return to one full-height view,
 including after an attract race. Its secondary-surface option can keep the
 second view attached or place it in a separate movable window. The independent
 Expanded widescreen feature renders real additional PPU columns for 16:9 or

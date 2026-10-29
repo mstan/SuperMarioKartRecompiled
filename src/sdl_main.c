@@ -345,6 +345,7 @@ static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
 #endif
 
 static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
+                          SDL_Texture **pip_texture,
                           const SmkRacePresentation *race, int pip_hidden) {
   int width = 0;
   int height = 0;
@@ -356,7 +357,33 @@ static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
                                 width, height, views)
       : SmkDisplayBuildViews(SmkDisplayGetMode(), race->gameplay,
                               SmkDisplayGetAspect(), width, height, views);
+  int picture_width = 0, picture_height = 0;
+  const uint32_t *picture = pip && race->gameplay && race->single_player
+      ? SmkComposePipPicture(width, height, &picture_width, &picture_height)
+      : NULL;
+  if (picture && !*pip_texture) {
+    *pip_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+        SDL_TEXTUREACCESS_STREAMING, kSmkMaximumWidth, kSmkPipMaximumHeight);
+    if (*pip_texture) {
+      snesrecomp_sdl_set_texture_opaque(*pip_texture);
+      snesrecomp_sdl_set_texture_linear(*pip_texture, false);
+    }
+  }
+  if (picture && *pip_texture) {
+    SDL_Rect source = {0, 0, picture_width, picture_height};
+    SDL_Rect destination = {0, 0, width, height};
+    SDL_UpdateTexture(*pip_texture, &source, picture, picture_width * 4);
+    snesrecomp_sdl_render_texture(renderer, *pip_texture, &source, &destination);
+  } else {
+    picture = NULL;
+    /* Unsupported extreme/tall canvas or allocation failure keeps the
+     * proportional native view, rather than stretching it to fill. */
+    if (pip && race->gameplay && race->single_player)
+      SmkDisplayBuildSurfaceView(race->driver_lower, 1, SmkDisplayGetAspect(),
+                                 width, height, &views[0]);
+  }
   for (int i = 0; i < count; i++) {
+    if (i == 0 && picture) continue;
     SDL_Rect source = {
         views[i].source.x, views[i].source.y,
         views[i].source.w, views[i].source.h,
@@ -432,6 +459,7 @@ static void resize_for_mode(SDL_Window *window, SmkViewportMode mode,
     int width;
     int height;
     single_window_size(aspect, &width, &height);
+    if (mode == kSmkViewportPip) height *= 2;
     SDL_SetWindowSize(window, width, height);
   } else {
     SDL_SetWindowSize(window, 768, 576);
@@ -574,6 +602,7 @@ int main(int argc, char **argv) {
                         SDL_TEXTUREACCESS_STREAMING,
                         SmkDisplayFrameWidth(), kSmkFrameHeight);
   if (!texture) Die("Unable to create the game texture");
+  SDL_Texture *pip_texture = NULL;
   /* Scale quality is per-texture in SDL3 (the SDL2 SDL_HINT_RENDER_SCALE_QUALITY
    * render hint is gone), so this must follow texture creation. And the SNES
    * framebuffer stores RGB in ARGB8888 with the alpha byte left at ZERO: without
@@ -848,7 +877,7 @@ int main(int argc, char **argv) {
     if (detached_layout)
       present_surface(renderer, texture, 0, gameplay_active);
     else
-      present_views(renderer, texture, &race, pip_controls.hidden);
+      present_views(renderer, texture, &pip_texture, &race, pip_controls.hidden);
     SDL_RenderPresent(renderer);
 
     if (detached_active) {
@@ -888,6 +917,7 @@ int main(int argc, char **argv) {
   SDL_DestroyRenderer(secondary_renderer);
   SDL_DestroyWindow(secondary_window);
   SDL_DestroyTexture(texture);
+  SDL_DestroyTexture(pip_texture);
   SDL_DestroyRenderer(renderer);
   SDL_DestroyWindow(window);
   SDL_DestroyMutex(g_audio_mutex);

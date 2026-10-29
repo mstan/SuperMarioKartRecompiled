@@ -135,7 +135,8 @@ static void test_pip_geometry(void) {
   SmkRacePresentation race = {.gameplay = 1, .single_player = 1};
   SmkDisplayView v[2];
   SmkDisplaySetMode(kSmkViewportPip);
-  const int sizes[][2] = {{960, 270}, {800, 600}, {1792, 384}, {37, 19}};
+  const int sizes[][2] = {{960, 270}, {1280, 720}, {2048, 818},
+                         {800, 600}, {1792, 384}, {37, 19}};
   for (int aspect = 0; aspect < kSmkAspectModeCount; aspect++) {
     for (unsigned n = 0; n < sizeof(sizes) / sizeof(sizes[0]); n++) {
       int w = sizes[n][0], h = sizes[n][1];
@@ -143,16 +144,18 @@ static void test_pip_geometry(void) {
       assert(v[0].source.y == 0 && v[1].source.y == 112);
       assert(v[0].source.h == 112 && v[1].source.h == 112);
       assert(v[0].source.w == v[1].source.w);
-      assert(v[1].destination.x > v[0].destination.x);
+      assert(v[0].destination.x == 0 && v[0].destination.y == 0);
+      assert(v[0].destination.w == w && v[0].destination.h == h);
+      assert(v[1].destination.x >= 0 && v[1].destination.x < w / 4);
       assert(v[1].destination.y >= v[0].destination.y);
       assert(v[1].destination.x + v[1].destination.w <=
              v[0].destination.x + v[0].destination.w);
       assert(v[1].destination.y + v[1].destination.h <=
              v[0].destination.y + v[0].destination.h);
       /* The inset is a fitted copy, with at most integer-rounding error. */
-      int error = v[1].destination.w * v[0].destination.h -
-                  v[1].destination.h * v[0].destination.w;
-      assert(error >= -v[0].destination.w && error <= v[0].destination.w);
+      int error = v[1].destination.w * v[1].source.h * 6 -
+                  v[1].destination.h * v[1].source.w * 7;
+      assert(error >= -v[1].source.w * 7 && error <= v[1].source.w * 7);
       assert(SmkDisplayBuildPipViews(&race, 1, aspect, w, h, v) == 1);
     }
   }

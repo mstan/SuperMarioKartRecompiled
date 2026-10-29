@@ -131,17 +131,20 @@ int SmkDisplayBuildPipViews(const SmkRacePresentation *race, int hidden,
   if (!SmkDisplayBuildSurfaceView(race->driver_lower, 1, aspect,
                                   width, height, &views[0]))
     return 0;
+  /* The primary is a separately reconstructed camera, not a stretched copy
+   * of the native half-screen. Its picture is built for this drawable aspect. */
+  views[0].destination = (SmkDisplayRect){0, 0, width, height};
   if (hidden) return 1;
   SmkDisplayRect main = views[0].destination;
-  int inset_width = main.w * 28 / 100;
-  int inset_height = main.h * 28 / 100;
+  int inset_width = main.w * 24 / 100;
+  int inset_height = main.h * 24 / 100;
   if (inset_width < 1 || inset_height < 1) return 1;
   SmkDisplayBuildSurfaceView(!race->driver_lower, 1, aspect,
                              inset_width, inset_height, &views[1]);
   int margin = main.w / 100;
   if (margin < 1) margin = 1;
-  views[1].destination.x += main.x + main.w - inset_width - margin;
-  views[1].destination.y += main.y + margin;
+  views[1].destination.x = main.x + margin;
+  views[1].destination.y = main.y + margin;
   return 2;
 }
 

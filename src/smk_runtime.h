@@ -12,5 +12,9 @@ void SmkConfigureWidescreen(int enabled, int extra_per_side);
 int SmkGameplayActive(void);
 SmkRacePresentation SmkRacePresentationState(void);
 void SmkDrawPpuFrame(void);
+/* Optional, host-only camera/HUD recomposition. The returned image lasts until
+ * the next draw/compose call. It never replaces the authoritative SNES raster. */
+const uint32_t *SmkComposePipPicture(int output_width, int output_height,
+                                    int *width, int *height);
 uint32_t SmkResumePc(void);
 int SmkLastLleResult(void);
