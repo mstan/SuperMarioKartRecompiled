@@ -54,4 +54,3 @@ int SmkDisplayBuildSurfaceView(int lower_surface, int gameplay_active,
                                SmkAspectMode aspect,
                                int output_width, int output_height,
                                SmkDisplayView *view);
-int SmkDisplayRaceActive(const unsigned char *wram, int wram_size);

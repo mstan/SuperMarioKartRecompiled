@@ -1,24 +1,20 @@
 #include "smk_display.h"
+#include "desktop/display_aspect.h"
 
 static SmkViewportMode g_mode = kSmkViewportOriginal;
 static SmkAspectMode g_aspect = kSmkAspectNative;
 static int g_secondary_detached;
 
-static SmkDisplayRect fit_aspect(int output_width, int output_height,
-                                 int aspect_width, int aspect_height) {
-  SmkDisplayRect result = {0, 0, output_width, output_height};
-  if (output_width <= 0 || output_height <= 0)
-    return result;
-
-  if ((long long)output_width * aspect_height >
-      (long long)output_height * aspect_width) {
-    result.w = output_height * aspect_width / aspect_height;
-    result.x = (output_width - result.w) / 2;
-  } else {
-    result.h = output_width * aspect_height / aspect_width;
-    result.y = (output_height - result.h) / 2;
-  }
-  return result;
+static SmkDisplayRect fit_source(int output_width, int output_height,
+                                int source_width, int source_height) {
+  SnesDisplayViewport viewport;
+  /* A race surface has half the scanlines of the full SNES picture. Preserve
+   * the shared 4:3 pixel aspect instead of stretching that half to full height. */
+  SnesDisplayAspect_ComputeViewport(
+      source_width, source_height, output_width, output_height,
+      kSnesDisplayAspect_Crt4x3, false, false, &viewport);
+  return (SmkDisplayRect){viewport.x, viewport.y,
+                          viewport.width, viewport.height};
 }
 
 void SmkDisplaySetMode(SmkViewportMode mode) {
@@ -31,8 +27,10 @@ SmkViewportMode SmkDisplayGetMode(void) {
 }
 
 SmkViewportMode SmkDisplayEffectiveMode(int race_active) {
+  if (!race_active)
+    return kSmkViewportOriginal;
   if (g_mode == kSmkViewportAutoDual)
-    return race_active ? kSmkViewportDual : kSmkViewportOriginal;
+    return kSmkViewportDual;
   return g_mode;
 }
 
@@ -79,19 +77,6 @@ const char *SmkDisplayAspectName(SmkAspectMode aspect) {
   }
 }
 
-static void aspect_ratio(SmkAspectMode aspect, int *width, int *height) {
-  if (aspect == kSmkAspect16x9) {
-    *width = 16;
-    *height = 9;
-  } else if (aspect == kSmkAspect21x9) {
-    *width = 21;
-    *height = 9;
-  } else {
-    *width = 4;
-    *height = 3;
-  }
-}
-
 int SmkDisplayBuildViews(SmkViewportMode mode, int gameplay_active,
                          SmkAspectMode aspect,
                          int output_width, int output_height,
@@ -100,9 +85,8 @@ int SmkDisplayBuildViews(SmkViewportMode mode, int gameplay_active,
     return 0;
 
   SmkViewportMode effective =
-      mode == kSmkViewportAutoDual
-          ? (gameplay_active ? kSmkViewportDual : kSmkViewportOriginal)
-          : mode;
+      !gameplay_active ? kSmkViewportOriginal
+                      : (mode == kSmkViewportAutoDual ? kSmkViewportDual : mode);
   int wide_gameplay = aspect != kSmkAspectNative && gameplay_active;
   int frame_width =
       aspect == kSmkAspect21x9
@@ -113,13 +97,9 @@ int SmkDisplayBuildViews(SmkViewportMode mode, int gameplay_active,
       wide_gameplay ? 0 : (frame_width - kSmkNativeWidth) / 2;
 
   if (effective == kSmkViewportDual) {
-    int aspect_width;
-    int aspect_height;
-    aspect_ratio(wide_gameplay ? aspect : kSmkAspectNative,
-                 &aspect_width, &aspect_height);
     SmkDisplayRect canvas =
-        fit_aspect(output_width, output_height,
-                   aspect_width * 2, aspect_height);
+        fit_source(output_width, output_height,
+                   source_width * 2, kSmkViewportHeight);
     int left_width = canvas.w / 2;
     views[0].source =
         (SmkDisplayRect){source_x, 0, source_width, kSmkViewportHeight};
@@ -134,15 +114,6 @@ int SmkDisplayBuildViews(SmkViewportMode mode, int gameplay_active,
     return 2;
   }
 
-  int aspect_width;
-  int aspect_height;
-  aspect_ratio(
-      wide_gameplay && effective != kSmkViewportOriginal
-          ? aspect
-          : kSmkAspectNative,
-      &aspect_width, &aspect_height);
-  views[0].destination =
-      fit_aspect(output_width, output_height, aspect_width, aspect_height);
   if (effective == kSmkViewportDriver) {
     views[0].source =
         (SmkDisplayRect){source_x, 0, source_width, kSmkViewportHeight};
@@ -151,6 +122,9 @@ int SmkDisplayBuildViews(SmkViewportMode mode, int gameplay_active,
     views[0].source =
         (SmkDisplayRect){original_x, 0, kSmkNativeWidth, kSmkFrameHeight};
   }
+  views[0].destination =
+      fit_source(output_width, output_height,
+                 views[0].source.w, views[0].source.h);
   return 1;
 }
 
@@ -170,32 +144,14 @@ int SmkDisplayBuildSurfaceView(int lower_surface, int gameplay_active,
       aspect == kSmkAspect21x9
           ? kSmk21x9Width
           : (aspect == kSmkAspect16x9 ? kSmk16x9Width : kSmkNativeWidth);
-  int aspect_width;
-  int aspect_height;
-  aspect_ratio(
-      wide_gameplay ? aspect : kSmkAspectNative,
-      &aspect_width, &aspect_height);
   view->source =
       (SmkDisplayRect){wide_gameplay ? 0
                                     : (frame_width - kSmkNativeWidth) / 2,
-                       lower_surface ? kSmkViewportHeight : 0,
-                       source_width, kSmkViewportHeight};
+                       gameplay_active && lower_surface ? kSmkViewportHeight : 0,
+                       source_width,
+                       gameplay_active ? kSmkViewportHeight : kSmkFrameHeight};
   view->destination =
-      fit_aspect(output_width, output_height, aspect_width, aspect_height);
+      fit_source(output_width, output_height,
+                 view->source.w, view->source.h);
   return 1;
-}
-
-int SmkDisplayRaceActive(const unsigned char *wram, int wram_size) {
-  if (!wram || wram_size <= 0x10f9)
-    return 0;
-
-  /*
-   * SMK encodes current/max lap as $7f..$85 while a GP or time-trial race
-   * owns the two stacked Mode 7 surfaces. This stays present-only: no guest
-   * state is changed, and F6 can force dual mode for battle/diagnostic cases.
-   */
-  const unsigned int lap = wram[0x10c1];
-  const unsigned int max_lap = wram[0x10f9];
-  return lap >= 0x7f && lap <= 0x85 &&
-         max_lap >= 0x7f && max_lap <= 0x85;
 }

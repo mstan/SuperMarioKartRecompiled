@@ -59,8 +59,11 @@ After regeneration creates `src/gen/*.c`:
 
 The desktop build opens the shared recomp-ui launcher, verifies the selected
 ROM, and exposes the preloaded Mods catalog. The viewport feature can preserve
-the original stacked screen, automatically switch to two full-size gameplay
-views, or show only the driver view. Its secondary-surface option can keep the
+the original stacked screen, automatically switch to two side-by-side gameplay
+views, or show only the driver view. Each race view keeps the original pixel
+proportions, including sprites, HUD and terrain, so the half-height surfaces
+produce wider, shorter windows. Menus always return to one full-height view,
+including after an attract race. Its secondary-surface option can keep the
 second view attached or place it in a separate movable window. The independent
 Expanded widescreen feature renders real additional PPU columns for 16:9 or
 21:9; it does not stretch the native picture. Menus and the Original stacked

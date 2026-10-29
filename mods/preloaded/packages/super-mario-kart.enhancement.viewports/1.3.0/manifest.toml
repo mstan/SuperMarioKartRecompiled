@@ -15,7 +15,7 @@ rom_sha256 = "2ada8919688087be60a6a48cace8f877add60c45d2e5d09e2442faa55be62a49"
 [[feature]]
 id = "viewports"
 name = "Gameplay viewports"
-description = "Show gameplay surfaces at full size in one or two windows."
+description = "Show gameplay surfaces in one or two windows with their original proportions."
 group = "Display"
 default_enabled = true
 
@@ -60,14 +60,14 @@ label = "Detached window"
 [[feature]]
 id = "widescreen"
 name = "Expanded widescreen"
-description = "Render real additional Mode 7 columns for each full-size gameplay viewport."
+description = "Render real additional Mode 7 columns while preserving sprite, HUD and terrain proportions."
 group = "Display"
 default_enabled = true
 
 [[option]]
 feature = "widescreen"
 id = "aspect"
-label = "Aspect ratio"
+label = "Horizontal field"
 description = "Choose the horizontal Mode 7 render extent."
 group = "Display"
 type = "choice"
