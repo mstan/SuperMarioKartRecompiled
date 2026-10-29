@@ -1,9 +1,12 @@
 #pragma once
 
+#include <stdint.h>
+
 typedef enum SmkViewportMode {
   kSmkViewportOriginal = 0,
   kSmkViewportAutoDual,
   kSmkViewportDriver,
+  kSmkViewportPip,
   kSmkViewportModeCount,
   kSmkViewportDual,
 } SmkViewportMode;
@@ -35,6 +38,32 @@ typedef struct SmkDisplayView {
   SmkDisplayRect source;
   SmkDisplayRect destination;
 } SmkDisplayView;
+
+/* Decoded from the game's own current race/camera state, never controller count. */
+typedef struct SmkRacePresentation {
+  int gameplay;
+  int single_player;
+  int driver_lower;
+  int rear_view;
+  int can_toggle;
+  uint32_t load_generation;
+} SmkRacePresentation;
+
+typedef struct SmkPipControls {
+  uint32_t load_generation;
+  int active;
+  int x_down;
+  int suppress_hold;
+  int hidden;
+  int driver_lower;
+} SmkPipControls;
+
+uint32_t SmkPipMapInput(SmkPipControls *controls,
+                        const SmkRacePresentation *race, uint32_t input);
+SmkViewportMode SmkDisplayRaceMode(const SmkRacePresentation *race);
+int SmkDisplayBuildPipViews(const SmkRacePresentation *race, int hidden,
+                           SmkAspectMode aspect, int width, int height,
+                           SmkDisplayView views[2]);
 
 void SmkDisplaySetMode(SmkViewportMode mode);
 SmkViewportMode SmkDisplayGetMode(void);

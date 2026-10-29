@@ -131,6 +131,101 @@ static void test_display_configuration(void) {
   SmkDisplaySetAspect(kSmkAspectNative);
 }
 
+static void test_pip_geometry(void) {
+  SmkRacePresentation race = {.gameplay = 1, .single_player = 1};
+  SmkDisplayView v[2];
+  SmkDisplaySetMode(kSmkViewportPip);
+  const int sizes[][2] = {{960, 270}, {800, 600}, {1792, 384}, {37, 19}};
+  for (int aspect = 0; aspect < kSmkAspectModeCount; aspect++) {
+    for (unsigned n = 0; n < sizeof(sizes) / sizeof(sizes[0]); n++) {
+      int w = sizes[n][0], h = sizes[n][1];
+      assert(SmkDisplayBuildPipViews(&race, 0, aspect, w, h, v) == 2);
+      assert(v[0].source.y == 0 && v[1].source.y == 112);
+      assert(v[0].source.h == 112 && v[1].source.h == 112);
+      assert(v[0].source.w == v[1].source.w);
+      assert(v[1].destination.x > v[0].destination.x);
+      assert(v[1].destination.y >= v[0].destination.y);
+      assert(v[1].destination.x + v[1].destination.w <=
+             v[0].destination.x + v[0].destination.w);
+      assert(v[1].destination.y + v[1].destination.h <=
+             v[0].destination.y + v[0].destination.h);
+      /* The inset is a fitted copy, with at most integer-rounding error. */
+      int error = v[1].destination.w * v[0].destination.h -
+                  v[1].destination.h * v[0].destination.w;
+      assert(error >= -v[0].destination.w && error <= v[0].destination.w);
+      assert(SmkDisplayBuildPipViews(&race, 1, aspect, w, h, v) == 1);
+    }
+  }
+  race.driver_lower = 1;
+  assert(SmkDisplayBuildPipViews(&race, 0, kSmkAspect16x9, 960, 270, v) == 2);
+  assert(v[0].source.y == 112 && v[1].source.y == 0);
+  race.single_player = 0;
+  assert(SmkDisplayRaceMode(&race) == kSmkViewportDual);
+  assert(SmkDisplayBuildPipViews(&race, 1, kSmkAspect16x9, 1536, 432, v) == 2);
+  assert(v[0].destination.w == v[1].destination.w);
+  race.gameplay = 0;
+  assert(SmkDisplayRaceMode(&race) == kSmkViewportOriginal);
+  assert(SmkDisplayBuildPipViews(&race, 0, kSmkAspect16x9, 768, 576, v) == 1);
+  assert(v[0].source.w == 256 && v[0].source.h == 224);
+}
+
+static void test_pip_input(void) {
+  const uint32_t x = 0x200, select = 4, other = 0xc0000101u;
+  SmkRacePresentation race = {.gameplay = 1, .single_player = 1, .can_toggle = 1};
+  SmkPipControls c = {0};
+  SmkDisplaySetMode(kSmkViewportPip);
+  assert(SmkPipMapInput(&c, &race, x) == 0); /* Entry requires release. */
+  assert(SmkPipMapInput(&c, &race, 0) == 0);
+  assert(SmkPipMapInput(&c, &race, x | other) == (x | other));
+  race.rear_view = 1; /* Guest committed its ordinary X transition. */
+  for (int n = 0; n < 120; n++) {
+    assert(SmkPipMapInput(&c, &race, x) == x);
+    assert(!c.hidden);
+  }
+  SmkPipMapInput(&c, &race, 0);
+  assert(SmkPipMapInput(&c, &race, x | other) == other);
+  assert(c.hidden);
+  for (int n = 0; n < 120; n++)
+    assert(SmkPipMapInput(&c, &race, x) == 0);
+  SmkPipMapInput(&c, &race, 0);
+  assert(SmkPipMapInput(&c, &race, x) == x);
+  assert(!c.hidden);
+  race.rear_view = 0;
+  SmkPipMapInput(&c, &race, 0);
+  assert(SmkPipMapInput(&c, &race, select) == select);
+  race.rear_view = 1;
+  assert(SmkPipMapInput(&c, &race, x) == 0 && c.hidden);
+  SmkPipMapInput(&c, &race, 0);
+  SmkPipMapInput(&c, &race, select); /* Native Select while Off. */
+  race.rear_view = 0;
+  assert(SmkPipMapInput(&c, &race, x) == 0 && !c.hidden);
+  race.load_generation++;
+  assert(SmkPipMapInput(&c, &race, x) == 0 && !c.hidden);
+  SmkPipMapInput(&c, &race, 0);
+  race.can_toggle = 0;
+  assert(SmkPipMapInput(&c, &race, x | select) == (x | select));
+  race.can_toggle = 1;
+  assert(SmkPipMapInput(&c, &race, x) == x && !c.hidden);
+  race.single_player = 0;
+  assert(SmkPipMapInput(&c, &race, x | select) == (x | select));
+  race.single_player = 1;
+  race.driver_lower = 1;
+  SmkPipMapInput(&c, &race, 0);
+  assert(SmkPipMapInput(&c, &race, (x << 12) | x) == ((x << 12) | x));
+  race.rear_view = 1;
+  SmkPipMapInput(&c, &race, 0);
+  assert(SmkPipMapInput(&c, &race, (x << 12) | x) == x && c.hidden);
+  race.gameplay = 0;
+  assert(SmkPipMapInput(&c, &race, x | select) == (x | select));
+  assert(!c.hidden);
+  race.gameplay = 1;
+  for (int mode = 0; mode < kSmkViewportPip; mode++) {
+    SmkDisplaySetMode(mode);
+    assert(SmkPipMapInput(&c, &race, x | select) == (x | select));
+  }
+  SmkDisplaySetMode(kSmkViewportOriginal);
+}
+
 int main(void) {
   test_dual_geometry();
   test_auto_geometry();
@@ -139,5 +234,7 @@ int main(void) {
   test_ultrawide_geometry();
   test_display_configuration();
   test_return_to_menu();
+  test_pip_geometry();
+  test_pip_input();
   return 0;
 }

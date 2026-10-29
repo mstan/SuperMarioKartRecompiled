@@ -60,8 +60,12 @@ After regeneration creates `src/gen/*.c`:
 The desktop build opens the shared recomp-ui launcher, verifies the selected
 ROM, and exposes the preloaded Mods catalog. The viewport feature can preserve
 the original stacked screen, automatically switch to two side-by-side gameplay
-views, or show only the driver view. Each race view keeps the original pixel
-proportions, including sprites, HUD and terrain, so the half-height surfaces
+views, show only the driver view, or put the secondary screen in a small
+top-right picture in picture. In picture in picture, press SNES X (keyboard S)
+to cycle Map, Rear view, and Off once per press. Select keeps its native behavior.
+Real two-player races keep both full-sized views; menus keep the full picture.
+Each race view keeps the original pixel proportions, including sprites, HUD
+and terrain, so the half-height surfaces
 produce wider, shorter windows. Menus always return to one full-height view,
 including after an attract race. Its secondary-surface option can keep the
 second view attached or place it in a separate movable window. The independent

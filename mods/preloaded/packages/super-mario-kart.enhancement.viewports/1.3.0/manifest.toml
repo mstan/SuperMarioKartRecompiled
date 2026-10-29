@@ -23,7 +23,7 @@ default_enabled = true
 feature = "viewports"
 id = "layout"
 label = "Layout"
-description = "Automatic shows both gameplay surfaces; Driver only hides the secondary surface."
+description = "Picture in picture places the map in the top-right. Press SNES X to cycle Map, Rear view, and Off. Two-player races keep both views."
 group = "Display"
 type = "choice"
 default = "auto"
@@ -31,6 +31,10 @@ default = "auto"
 [[option.choice]]
 value = "auto"
 label = "Automatic dual"
+
+[[option.choice]]
+value = "pip"
+label = "Picture in picture (X: Map / Rear view / Off)"
 
 [[option.choice]]
 value = "driver"

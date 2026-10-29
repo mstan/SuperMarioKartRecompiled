@@ -345,14 +345,17 @@ static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
 #endif
 
 static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
-                          int gameplay_active) {
+                          const SmkRacePresentation *race, int pip_hidden) {
   int width = 0;
   int height = 0;
   snesrecomp_sdl_get_render_output_size(renderer, &width, &height);
   SmkDisplayView views[2];
-  int count = SmkDisplayBuildViews(
-      SmkDisplayGetMode(), gameplay_active,
-      SmkDisplayGetAspect(), width, height, views);
+  int pip = SmkDisplayGetMode() == kSmkViewportPip;
+  int count = pip
+      ? SmkDisplayBuildPipViews(race, pip_hidden, SmkDisplayGetAspect(),
+                                width, height, views)
+      : SmkDisplayBuildViews(SmkDisplayGetMode(), race->gameplay,
+                              SmkDisplayGetAspect(), width, height, views);
   for (int i = 0; i < count; i++) {
     SDL_Rect source = {
         views[i].source.x, views[i].source.y,
@@ -362,6 +365,17 @@ static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
         views[i].destination.x, views[i].destination.y,
         views[i].destination.w, views[i].destination.h,
     };
+    if (pip && race->single_player && race->gameplay && i == 1) {
+#if SNESRECOMP_SDL3
+      SDL_FRect border = {(float)destination.x - 2, (float)destination.y - 2,
+                          (float)destination.w + 4, (float)destination.h + 4};
+#else
+      SDL_Rect border = {destination.x - 2, destination.y - 2,
+                         destination.w + 4, destination.h + 4};
+#endif
+      SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+      SDL_RenderFillRect(renderer, &border);
+    }
     snesrecomp_sdl_render_texture(renderer, texture, &source, &destination);
   }
 }
@@ -413,7 +427,8 @@ static void resize_for_mode(SDL_Window *window, SmkViewportMode mode,
       SDL_SetWindowSize(window, 1536, 216);
     else
       SDL_SetWindowSize(window, 1280, 240);
-  } else if (mode == kSmkViewportDriver && gameplay_active) {
+  } else if ((mode == kSmkViewportDriver || mode == kSmkViewportPip) &&
+             gameplay_active) {
     int width;
     int height;
     single_window_size(aspect, &width, &height);
@@ -674,6 +689,7 @@ int main(int argc, char **argv) {
   int previous_gameplay_active = 0;
   int previous_detached_active = 0;
   int secondary_user_hidden = 0;
+  SmkPipControls pip_controls = {0};
   while (running) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
@@ -756,6 +772,11 @@ int main(int argc, char **argv) {
           (launcher_settings.player_src[0] == 1 ? keyboard_input() : 0) |
           controller_input(pads[0]);
       uint32_t player2 = controller_input(pads[1]);
+      SmkRacePresentation race = SmkRacePresentationState();
+      uint32_t mapped = SmkPipMapInput(
+          &pip_controls, &race, player1 | (player2 << 12));
+      player1 = mapped & 0xfff;
+      player2 = (mapped >> 12) & 0xfff;
       if (g_input_record && player1) {
         fprintf(g_input_record, "%ld:1:%03x\n", frames, player1);
         fflush(g_input_record);
@@ -794,9 +815,10 @@ int main(int argc, char **argv) {
       frames++;
     }
 
-    int gameplay_active = SmkGameplayActive();
+    SmkRacePresentation race = SmkRacePresentationState();
+    int gameplay_active = race.gameplay;
     SmkViewportMode effective =
-        SmkDisplayEffectiveMode(gameplay_active);
+        SmkDisplayRaceMode(&race);
     int detached_layout =
         secondary_window && gameplay_active &&
         effective == kSmkViewportDual;
@@ -828,7 +850,7 @@ int main(int argc, char **argv) {
     if (detached_layout)
       present_surface(renderer, texture, 0, gameplay_active);
     else
-      present_views(renderer, texture, gameplay_active);
+      present_views(renderer, texture, &race, pip_controls.hidden);
     SDL_RenderPresent(renderer);
 
     if (detached_active) {

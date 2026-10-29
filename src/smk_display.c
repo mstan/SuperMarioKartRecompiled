@@ -65,8 +65,84 @@ const char *SmkDisplayModeName(SmkViewportMode mode) {
     case kSmkViewportAutoDual: return "Automatic dual";
     case kSmkViewportDriver: return "Driver";
     case kSmkViewportDual: return "Dual";
+    case kSmkViewportPip: return "Picture in picture";
     default: return "Unknown";
   }
+}
+
+SmkViewportMode SmkDisplayRaceMode(const SmkRacePresentation *race) {
+  SmkViewportMode mode = SmkDisplayEffectiveMode(race->gameplay);
+  /* A real second racer always keeps a full-sized view in this layout. */
+  if (mode == kSmkViewportPip && !race->single_player)
+    return kSmkViewportDual;
+  return mode;
+}
+
+uint32_t SmkPipMapInput(SmkPipControls *c,
+                        const SmkRacePresentation *race, uint32_t input) {
+  const uint32_t x = 0x0200u << (race->driver_lower ? 12 : 0);
+  int down = (input & x) != 0;
+  int active = g_mode == kSmkViewportPip && race->gameplay &&
+               race->single_player;
+  if (!active) {
+    *c = (SmkPipControls){.x_down = 1};
+    return input;
+  }
+  if (!c->active || c->load_generation != race->load_generation ||
+      c->driver_lower != race->driver_lower) {
+    *c = (SmkPipControls){.active = 1, .x_down = 1,
+                          .suppress_hold = down,
+                          .load_generation = race->load_generation,
+                          .driver_lower = race->driver_lower};
+  }
+  if (!down) {
+    c->x_down = 0;
+    c->suppress_hold = 0;
+    return input;
+  }
+  if (!race->can_toggle) {
+    /* X retains its ordinary role in pause/results menus. An existing
+     * consumed hold must not leak a fresh press into the guest, however. */
+    c->x_down = 1;
+    return c->suppress_hold ? input & ~x : input;
+  }
+  if (!c->x_down) {
+    if (c->hidden) {
+      c->hidden = 0;
+      /* Select can still change the native camera while hidden. Only send
+       * X when the restored/current guest camera actually needs toggling. */
+      c->suppress_hold = !race->rear_view;
+    } else if (race->rear_view) {
+      c->hidden = 1;
+      c->suppress_hold = 1;
+    }
+  }
+  c->x_down = 1;
+  return c->suppress_hold ? input & ~x : input;
+}
+
+int SmkDisplayBuildPipViews(const SmkRacePresentation *race, int hidden,
+                           SmkAspectMode aspect, int width, int height,
+                           SmkDisplayView views[2]) {
+  if (!race->gameplay || !race->single_player)
+    return SmkDisplayBuildViews(race->gameplay ? kSmkViewportDual
+                                              : kSmkViewportOriginal,
+                                race->gameplay, aspect, width, height, views);
+  if (!SmkDisplayBuildSurfaceView(race->driver_lower, 1, aspect,
+                                  width, height, &views[0]))
+    return 0;
+  if (hidden) return 1;
+  SmkDisplayRect main = views[0].destination;
+  int inset_width = main.w * 28 / 100;
+  int inset_height = main.h * 28 / 100;
+  if (inset_width < 1 || inset_height < 1) return 1;
+  SmkDisplayBuildSurfaceView(!race->driver_lower, 1, aspect,
+                             inset_width, inset_height, &views[1]);
+  int margin = main.w / 100;
+  if (margin < 1) margin = 1;
+  views[1].destination.x += main.x + main.w - inset_width - margin;
+  views[1].destination.y += main.y + margin;
+  return 2;
 }
 
 const char *SmkDisplayAspectName(SmkAspectMode aspect) {

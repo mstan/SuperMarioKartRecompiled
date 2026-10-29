@@ -51,6 +51,7 @@ static SmkIrqPpuEvent s_race_irq_events[4];
 static uint8_t s_race_irq_valid;
 static bool s_widescreen_enabled;
 static uint8_t s_widescreen_extra;
+static uint32_t s_load_generation;
 
 static bool raster_trace_enabled(void) {
   static bool initialized;
@@ -235,6 +236,38 @@ int SmkGameplayActive(void) {
    * identify the picture being presented. Use this frame's captured hardware
    * setup; it is also restored with the current-build host snapshot. */
   return s_frame_hdmaen == 0xfe;
+}
+
+static uint16_t race_word(unsigned address) {
+  return (uint16_t)(g_ram[address] | ((uint16_t)g_ram[address + 1] << 8));
+}
+
+SmkRacePresentation SmkRacePresentationState(void) {
+  /* US ROM $809EC8's dispatch: $2E=0 both racers, 2 P1 only, 4 P2 only.
+   * $808AE9 commits $174 to $A4+($2E&2) at the camera transition midpoint.
+   * $809F1A/$809F39 accept X ($0040 native) or Select ($2000): secondary
+   * type 6 is the course map; type 2 is the native rear-view camera.
+   * These addresses are title data, not shared-engine presentation policy. */
+  uint16_t players = race_word(0x2e);
+  unsigned secondary = 0xa4 + (players & 2);
+  uint16_t camera = race_word(secondary);
+  unsigned driver = players == 4 ? 2 : 0;
+  SmkRacePresentation race = {
+      .gameplay = SmkGameplayActive(),
+      .single_player = players == 2 || players == 4,
+      .driver_lower = players == 4,
+      .rear_view = camera == 2,
+      .load_generation = s_load_generation,
+  };
+  /* Match the guest's guards. Never turn an X press into a delayed command
+   * when an attract sequence, pause, results or camera transition ends. */
+  race.can_toggle = race.gameplay && race.single_player &&
+      (camera == 2 || camera == 6) && race_word(0xe32) == 0 &&
+      race_word(0x32) == 0 && race_word(0x144) == 0 &&
+      race_word(0x172) == 0 && !(race_word(0x162) & 0x8000) &&
+      !(race_word(0x1f24) & 0x8000) &&
+      !(race_word(0xac + driver) & 0x0040);
+  return race;
 }
 
 void SmkDrawPpuFrame(void) {
@@ -454,9 +487,11 @@ static void state_loaded(uint32_t version) {
   g_apu_last_sync_master = g_cpu.master_cycles;
   g_snes->beamMasterLast = g_cpu.master_cycles;
   interp_bridge_set_master_deadline(0);
+  s_load_generation++;
 }
 
 static void session_reset(void) {
+  s_load_generation++;
   s_initialized = false;
   s_resume_pc = 0;
   s_next_frame_master = 0;
