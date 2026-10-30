@@ -152,8 +152,8 @@ static void test_pip_geometry(void) {
              v[0].destination.x + v[0].destination.w);
       assert(v[1].destination.y + v[1].destination.h <=
              v[0].destination.y + v[0].destination.h);
-      /* The inset is a fitted copy, with at most integer-rounding error. */
-      int error = v[1].destination.w * v[1].source.h * 6 -
+      /* Secondary projection is expanded back to the full-picture aspect. */
+      int error = v[1].destination.w * 224 * 6 -
                   v[1].destination.h * v[1].source.w * 7;
       assert(error >= -v[1].source.w * 7 && error <= v[1].source.w * 7);
       assert(SmkDisplayBuildPipViews(&race, 1, aspect, w, h, v) == 1);

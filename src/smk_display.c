@@ -141,6 +141,11 @@ int SmkDisplayBuildPipViews(const SmkRacePresentation *race, int hidden,
   if (inset_width < 1 || inset_height < 1) return 1;
   SmkDisplayBuildSurfaceView(!race->driver_lower, 1, aspect,
                              inset_width, inset_height, &views[1]);
+  /* The map/rear camera projects into a half-height raster. Present it at
+   * the full-picture aspect, reversing that vertical compression rather
+   * than fitting the very wide 112-row strip into another short strip. */
+  views[1].destination = fit_source(inset_width, inset_height,
+                                    views[1].source.w, kSmkFrameHeight);
   int margin = main.w / 100;
   if (margin < 1) margin = 1;
   views[1].destination.x = main.x + margin;

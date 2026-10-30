@@ -68,7 +68,9 @@ typedef struct SmkPipPicture {
   int16_t matrix[kSmkViewportHeight][8];
   uint8_t mode[kSmkViewportHeight];
   uint8_t last_registers[PPU_SAVESTATE_REGS_SIZE];
-  int lower, ready, last_ground;
+  uint8_t sky_registers[PPU_SAVESTATE_REGS_SIZE];
+  uint8_t field_live[2][kSmkViewportHeight];
+  int lower, ready, last_ground, have_sky;
 } SmkPipPicture;
 static SmkPipPicture *s_pip;
 
@@ -83,6 +85,9 @@ static void pip_picture_begin(void) {
   memcpy(&p->ppu, g_ppu, sizeof(p->ppu));
   PpuClearOverlayBindings(&p->ppu);
   PpuSetExtraSpace(&p->ppu, (kSmkMaximumWidth - kSmkNativeWidth) / 2);
+  /* SMK's trees are BG3. The shared renderer's ordinary BG3 HUD guard
+   * would otherwise cut that scenery at the original 256-column edges. */
+  PpuSetWidescreenBg3Widen(&p->ppu, 1);
   PpuBeginDrawing(&p->ppu, (uint8_t *)p->world,
                   kSmkMaximumWidth * 4, kPpuRenderFlags_NewRenderer);
   PpuBindOverlaySurface(&p->ppu, kPpuOverlaySource_Bg2,
@@ -110,6 +115,8 @@ static void pip_picture_begin(void) {
   PpuWsSetOamRightHints(&p->ppu, right_hints);
   p->lower = race.driver_lower;
   p->last_ground = -1;
+  p->have_sky = 0;
+  memset(p->field_live, 0, sizeof(p->field_live));
   memset(p->rank, 0, sizeof(p->rank));
   memset(p->mode, 0, sizeof(p->mode));
   p->ready = 1;
@@ -118,12 +125,19 @@ static void pip_picture_begin(void) {
 static void pip_picture_line(int line) {
   SmkPipPicture *p = s_pip;
   if (!p || !p->ready || !line) return;
+  if (line <= kSmkFrameHeight)
+    p->field_live[(line - 1) / kSmkViewportHeight]
+                 [(line - 1) % kSmkViewportHeight] = !PPU_forcedBlank(g_ppu);
   int y = line - 1 - p->lower * kSmkViewportHeight;
   if (y < 0 || y >= kSmkViewportHeight) return;
   memcpy(&p->ppu, g_ppu, PPU_SAVESTATE_REGS_SIZE);
   memcpy(p->ppu.oam, g_ppu->oam, sizeof(p->ppu.oam));
   memcpy(p->ppu.highOam, g_ppu->highOam, sizeof(p->ppu.highOam));
   p->mode[y] = PPU_forcedBlank(g_ppu) ? 0xff : PPU_mode(g_ppu);
+  if (!p->have_sky && p->mode[y] == 0) {
+    memcpy(p->sky_registers, g_ppu, sizeof(p->sky_registers));
+    p->have_sky = 1;
+  }
   memcpy(p->matrix[y], g_ppu->m7matrix, sizeof(p->matrix[y]));
   if (p->mode[y] == 7) {
     p->last_ground = y;
@@ -154,6 +168,17 @@ static void pip_picture_line(int line) {
     }
   }
   ppu_runLine(&p->ppu, line);
+}
+
+int SmkPipSurfaceCrop(int lower, int *top, int *height) {
+  if (!s_pip || !s_pip->ready || lower < 0 || lower > 1) return 0;
+  int first = 0, last = kSmkViewportHeight - 1;
+  while (first <= last && !s_pip->field_live[lower][first]) ++first;
+  while (last >= first && !s_pip->field_live[lower][last]) --last;
+  if (last < first) return 0;
+  *top = lower * kSmkViewportHeight + first;
+  *height = last - first + 1;
+  return 1;
 }
 
 static void pip_blit(SmkPipPicture *p, int width, int height,
@@ -242,15 +267,45 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
       count += p->world[base * kSmkMaximumWidth + q] == color;
     if (count > best) { best = count; sky = color; }
   }
+  int sky_top = 0;
+  if (p->have_sky) {
+    memcpy(&p->ppu, p->sky_registers, sizeof(p->sky_registers));
+    /* Mode0's two scenery layers use separate 128-row tilemap bands.
+     * Continue the clipped cloud tops within those bands; above their top
+     * use the sky colour rather than wrapping into unrelated tile graphics. */
+    sky_top = 128;
+    for (int layer = 2; layer < 4; ++layer) {
+      int available = (p->ppu.vScroll[layer] + base + 1) & 127;
+      if (available < sky_top) sky_top = available;
+    }
+  }
   for (int y = 0; y < h; ++y) {
     int native_y = y - offset;
     uint32_t *row = p->image + y * w;
     if (native_y < 0) {
-      for (int x = 0; x < w; ++x) row[x] = sky;
+      if (p->have_sky && native_y >= -sky_top) {
+        memcpy(&p->ppu, p->sky_registers, sizeof(p->sky_registers));
+        /* BG2 is HUD; OBJ is already present only in captured native rows. */
+        p->ppu.screenEnabled[0] &= 0x0c;
+        p->ppu.screenEnabled[1] &= 0x0c;
+        for (int layer = 2; layer < 4; ++layer)
+          p->ppu.vScroll[layer] += base + native_y;
+        p->ppu.renderBuffer = (uint8_t *)scratch;
+        ppu_draw_whole_line_legacy(&p->ppu, 1);
+        memcpy(row, scratch + left, w * sizeof(uint32_t));
+      } else {
+        for (int x = 0; x < w; ++x) row[x] = sky;
+      }
     } else if (native_y <= last) {
       memcpy(row, p->world + (base + native_y) * kSmkMaximumWidth + left,
              w * sizeof(uint32_t));
     } else {
+      memcpy(&p->ppu, p->last_registers, sizeof(p->last_registers));
+      p->ppu.bgmode = 7;
+      p->ppu.screenEnabled[0] = 1;
+      p->ppu.screenEnabled[1] = 0;
+      p->ppu.cgadsub = 0;
+      p->ppu.cgwsel = 0x30;
       double divisor = slope * native_y + intercept;
       double scale = slope > 0 && divisor > 0 ? reference / divisor : 1;
       for (int i = 0; i < 4; ++i)

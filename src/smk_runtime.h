@@ -16,5 +16,7 @@ void SmkDrawPpuFrame(void);
  * the next draw/compose call. It never replaces the authoritative SNES raster. */
 const uint32_t *SmkComposePipPicture(int output_width, int output_height,
                                     int *width, int *height);
+/* Exclude the guest's forced-blank split-screen separator from an inset. */
+int SmkPipSurfaceCrop(int lower, int *top, int *height);
 uint32_t SmkResumePc(void);
 int SmkLastLleResult(void);

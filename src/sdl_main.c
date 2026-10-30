@@ -393,15 +393,11 @@ static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
         views[i].destination.w, views[i].destination.h,
     };
     if (pip && race->single_player && race->gameplay && i == 1) {
-#if SNESRECOMP_SDL3
-      SDL_FRect border = {(float)destination.x - 2, (float)destination.y - 2,
-                          (float)destination.w + 4, (float)destination.h + 4};
-#else
-      SDL_Rect border = {destination.x - 2, destination.y - 2,
-                         destination.w + 4, destination.h + 4};
-#endif
-      SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-      SDL_RenderFillRect(renderer, &border);
+      int top, rows;
+      if (SmkPipSurfaceCrop(!race->driver_lower, &top, &rows)) {
+        source.y = top;
+        source.h = rows;
+      }
     }
     snesrecomp_sdl_render_texture(renderer, texture, &source, &destination);
   }
