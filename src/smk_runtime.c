@@ -189,14 +189,11 @@ static void pip_picture_line(int line) {
       /* These semantic HUD pairs are intentionally rehosted even when the
        * native layout parks them outside X. Fixed authored pair/row spacing
        * prevents hidden9-bit coordinates contaminating the private Y byte. */
-      p->ppu.oam[slot * 2] = (slot & 1 ? 224 : 232) |
+      p->ppu.oam[slot * 2] = (slot & 1 ? 224 : 240) |
           (field * 112 + 32 + (slot / 2) * 17) << 8;
       p->ppu.highOam[slot / 4] &= ~(1u << ((slot & 3) * 2));
-      /* Position numerals occupy one8x8 tile in the font sheet. Their parked
-       * native slots retain a large-size bit, which would expose the next
-       * digit alongside each numeral when rehosted. */
-      if (slot & 1)
-        p->ppu.highOam[slot / 4] &= ~(2u << ((slot & 3) * 2));
+      /* Numerals are8x16 strips in a16x16 sprite. Keep their full height;
+       * the compositor crops the adjacent font-sheet digit explicitly. */
     }
     unsigned a = slot + 8, b = slot + 16;
     uint16_t lo = p->ppu.oam[a * 2], hi = p->ppu.oam[a * 2 + 1];
@@ -447,11 +444,14 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
             HUD_SIZE(40),HUD_SIZE(36),1);
   /* Put both four-entry columns below the main timer. This keeps all eight
    * entries readable without occupying the full height of the driving view. */
-  for (int field = 0; field < 2; ++field)
-    pip_blit(p,w,h,p->obj_hud,kSmkMaximumWidth,96+224,
-              field*kSmkViewportHeight+32,32,68,
-              w-margin-HUD_SIZE(field ? 32 : 68),margin+HUD_SIZE(28),
-              HUD_SIZE(32),HUD_SIZE(68),0);
+  for (int field = 0; field < 2; ++field) {
+    int dx = w-margin-HUD_SIZE(field ? 24 : 56);
+    int dy = margin+HUD_SIZE(28), sy = field*kSmkViewportHeight+32;
+    pip_blit(p,w,h,p->obj_hud,kSmkMaximumWidth,96+224,sy,8,68,
+              dx,dy,HUD_SIZE(8),HUD_SIZE(68),0);
+    pip_blit(p,w,h,p->obj_hud,kSmkMaximumWidth,96+240,sy,16,68,
+              dx+HUD_SIZE(8),dy,HUD_SIZE(16),HUD_SIZE(68),0);
+  }
 #undef HUD_SIZE
   *width = w; *height = h;
   return p->image;
