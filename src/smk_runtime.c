@@ -70,7 +70,8 @@ typedef struct SmkPipPicture {
   uint8_t last_registers[PPU_SAVESTATE_REGS_SIZE];
   uint8_t sky_registers[PPU_SAVESTATE_REGS_SIZE];
   uint8_t field_live[2][kSmkViewportHeight];
-  int lower, ready, last_ground, have_sky;
+  SmkDisplayRect mirror;
+  int lower, ready, last_ground, have_sky, rear_view;
 } SmkPipPicture;
 static SmkPipPicture *s_pip;
 
@@ -116,6 +117,8 @@ static void pip_picture_begin(void) {
   p->lower = race.driver_lower;
   p->last_ground = -1;
   p->have_sky = 0;
+  p->rear_view = race.rear_view;
+  p->mirror = (SmkDisplayRect){0};
   memset(p->field_live, 0, sizeof(p->field_live));
   memset(p->rank, 0, sizeof(p->rank));
   memset(p->mode, 0, sizeof(p->mode));
@@ -128,6 +131,28 @@ static void pip_picture_line(int line) {
   if (line <= kSmkFrameHeight)
     p->field_live[(line - 1) / kSmkViewportHeight]
                  [(line - 1) % kSmkViewportHeight] = !PPU_forcedBlank(g_ppu);
+  /* The native rear-view mirror has its own small aperture. Its inverted
+   * colour windows subtract the surround to black; forced-blank trimming
+   * alone cannot remove that matte. Use the aperture, never image colours. */
+  if (line <= kSmkFrameHeight && p->rear_view &&
+      (line - 1) / kSmkViewportHeight != p->lower &&
+      !PPU_forcedBlank(g_ppu) && GET_WINDOW_FLAGS(g_ppu, 5) == 0x0f &&
+      (g_ppu->cgadsub & 0x80) && (g_ppu->cgwsel & 0x30) == 0x10 &&
+      g_ppu->window1left <= g_ppu->window1right &&
+      g_ppu->window1left == g_ppu->window2left &&
+      g_ppu->window1right == g_ppu->window2right) {
+    int left = g_ppu->window1left, right = g_ppu->window1right;
+    if (!p->mirror.h) {
+      p->mirror = (SmkDisplayRect){left, line - 1, right - left + 1, 1};
+    } else {
+      int old_right = p->mirror.x + p->mirror.w - 1;
+      if (left < p->mirror.x) left = p->mirror.x;
+      if (right > old_right) right = old_right;
+      p->mirror.x = left;
+      p->mirror.w = right - left + 1;
+      p->mirror.h = line - p->mirror.y;
+    }
+  }
   int y = line - 1 - p->lower * kSmkViewportHeight;
   if (y < 0 || y >= kSmkViewportHeight) return;
   memcpy(&p->ppu, g_ppu, PPU_SAVESTATE_REGS_SIZE);
@@ -170,14 +195,20 @@ static void pip_picture_line(int line) {
   ppu_runLine(&p->ppu, line);
 }
 
-int SmkPipSurfaceCrop(int lower, int *top, int *height) {
+int SmkPipSurfaceCrop(int lower, SmkDisplayRect *crop) {
   if (!s_pip || !s_pip->ready || lower < 0 || lower > 1) return 0;
+  if (s_pip->rear_view && lower != s_pip->lower &&
+      s_pip->mirror.w > 0 && s_pip->mirror.h > 0) {
+    *crop = s_pip->mirror;
+    crop->x += (SmkDisplayFrameWidth() - kSmkNativeWidth) / 2;
+    return 1;
+  }
   int first = 0, last = kSmkViewportHeight - 1;
   while (first <= last && !s_pip->field_live[lower][first]) ++first;
   while (last >= first && !s_pip->field_live[lower][last]) --last;
   if (last < first) return 0;
-  *top = lower * kSmkViewportHeight + first;
-  *height = last - first + 1;
+  *crop = (SmkDisplayRect){0, lower * kSmkViewportHeight + first,
+                          SmkDisplayFrameWidth(), last - first + 1};
   return 1;
 }
 

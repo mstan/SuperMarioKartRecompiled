@@ -17,6 +17,6 @@ void SmkDrawPpuFrame(void);
 const uint32_t *SmkComposePipPicture(int output_width, int output_height,
                                     int *width, int *height);
 /* Exclude the guest's forced-blank split-screen separator from an inset. */
-int SmkPipSurfaceCrop(int lower, int *top, int *height);
+int SmkPipSurfaceCrop(int lower, SmkDisplayRect *crop);
 uint32_t SmkResumePc(void);
 int SmkLastLleResult(void);
