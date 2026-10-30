@@ -80,6 +80,7 @@ typedef struct SmkPipPicture {
   uint8_t object_map_ready[2];
   uint16_t primary_oam[256];
   uint8_t primary_high_oam[32];
+  uint8_t hidden_effect_objects[16];
   int lower, ready, last_ground, have_sky, rear_view;
 } SmkPipPicture;
 static SmkPipPicture *s_pip;
@@ -312,6 +313,41 @@ int SmkPipSurfaceCrop(int lower, SmkDisplayRect *crop) {
   return 1;
 }
 
+static void pip_picture_select_effects(SmkPipPicture *p) {
+  memset(p->hidden_effect_objects, 0, sizeof(p->hidden_effect_objects));
+  const uint8_t *tables = cart_getRomPtr(g_snes->cart, 0x80, 0xd602);
+  if (!tables) return;
+  /* The native $D580 effect emits three large tiles and parks a fourth.
+   * Its terminal poses disable components with a packed $8000 offset.
+   * Match the complete authored output against captured OAM: the two hidden
+   * components must not wrap into the added sky. No generic Y/visibility
+   * cutoff applies to course sprites, Lakitu or signed recovered objects. */
+  for (unsigned slot = 28; slot < 124; slot += 4) {
+    if (p->primary_high_oam[slot / 4] != 0xaa ||
+        p->primary_oam[(slot + 3) * 2] != 0xe0e0) continue;
+    for (unsigned phase = 0; phase < 8; ++phase) {
+      unsigned row = phase * 2;
+      uint16_t second = smk_object_word(tables, 0x10 + row);
+      uint16_t third = smk_object_word(tables, 0x20 + row);
+      if (second != 0x8000 && third != 0x8000) continue;
+      uint16_t first_attr = smk_object_word(tables, 0x30 + row);
+      uint16_t other_attr = smk_object_word(tables, 0x40 + row);
+      if (p->primary_oam[slot * 2 + 1] != first_attr ||
+          p->primary_oam[(slot + 1) * 2 + 1] != other_attr ||
+          p->primary_oam[(slot + 2) * 2 + 1] != other_attr) continue;
+      uint16_t anchor = p->primary_oam[slot * 2] -
+          smk_object_word(tables, row);
+      if (p->primary_oam[(slot + 1) * 2] != (uint16_t)(anchor + second) ||
+          p->primary_oam[(slot + 2) * 2] != (uint16_t)(anchor + third)) continue;
+      if (second == 0x8000)
+        p->hidden_effect_objects[(slot + 1) / 8] |= 1u << ((slot + 1) & 7);
+      if (third == 0x8000)
+        p->hidden_effect_objects[(slot + 2) / 8] |= 1u << ((slot + 2) & 7);
+      break;
+    }
+  }
+}
+
 static void pip_picture_rebase_objects(SmkPipPicture *p, int native_y) {
   int base = p->lower * kSmkViewportHeight;
   PpuClearOverlayBindings(&p->ppu);
@@ -322,6 +358,7 @@ static void pip_picture_rebase_objects(SmkPipPicture *p, int native_y) {
     int oy = p->primary_oam[slot * 2] >> 8;
     int hidden = oy == 0xe0 || slot < 8 ||
         (slot >= 16 && slot < 28) || slot >= 124;
+    hidden |= !!(p->hidden_effect_objects[slot / 8] & (1u << (slot & 7)));
     hidden |= !!(p->object_hide[p->lower][slot / 8] & (1u << (slot & 7)));
     p->ppu.oam[slot * 2] = (p->primary_oam[slot * 2] & 255) |
         (uint16_t)(hidden ? 0xe0 : (oy - base - native_y) & 255) << 8;
@@ -387,6 +424,7 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
   int left = (kSmkMaximumWidth - w) / 2;
   int base = p->lower * kSmkViewportHeight;
   int last = p->last_ground;
+  pip_picture_select_effects(p);
   /* The affine coefficients emitted by DSP-1 raster projection are K/(y-H).
    * Fit inverse norm on the existing contiguous lower ground rows. Only the
    * new field uses this continuation; every native world row stays untouched. */
