@@ -74,6 +74,10 @@ through their original graphics programs on a bounded private bus, then drawn
 through the shared engine's extra-object compositor. Collision, native OAM and
 device execution stay unchanged. The small deterministic picture records are
 included in current-build snapshots, independent of local viewport settings.
+The same continuation covers airborne course-object shadows. Map racer icons
+use their true projected positions instead of the original edge clamps; their
+final size comes from each camera field's completed OAM upload. Both changes
+affect the private picture only. Terrain-effect selection remains native.
 All eight standings move below the main timer, and the inset contains just its
 world view. Sprites keep
 their original pixel proportions. The main camera adapts on resize up to the

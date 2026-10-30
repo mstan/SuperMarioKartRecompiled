@@ -76,6 +76,8 @@ typedef struct SmkPipPicture {
   PpuExtraObject objects[2][kSmkExtraTiles];
   uint16_t object_pixels[2][kSmkExtraTiles][256];
   unsigned object_count[2];
+  uint8_t object_hide[2][16];
+  uint8_t object_map_ready[2];
   uint16_t primary_oam[256];
   uint8_t primary_high_oam[32];
   int lower, ready, last_ground, have_sky, rear_view;
@@ -133,18 +135,46 @@ static void pip_picture_begin(void) {
   memset(p->field_live, 0, sizeof(p->field_live));
   memset(p->rank, 0, sizeof(p->rank));
   memset(p->mode, 0, sizeof(p->mode));
+  memset(p->object_hide, 0, sizeof(p->object_hide));
+  memset(p->object_map_ready, 0, sizeof(p->object_map_ready));
   for (int field = 0; field < 2; ++field) {
-    p->object_count[field] = s_projected_count[field];
-    for (unsigned i = 0; i < p->object_count[field]; ++i) {
+    p->object_count[field] = 0;
+    for (unsigned i = 0; i < s_projected_count[field]; ++i) {
       const SmkProjectedTile *t = &s_projected[field][i];
-      smk_projected_pixels(&p->ppu, t, p->object_pixels[field][i]);
-      p->objects[field][i] = (PpuExtraObject){
+      if (t->native_slot < 128)
+        p->object_hide[field][t->native_slot / 8] |= 1u << (t->native_slot & 7);
+      if (!t->size) continue;
+      unsigned n = p->object_count[field]++;
+      smk_projected_pixels(&p->ppu, t, p->object_pixels[field][n]);
+      p->objects[field][n] = (PpuExtraObject){
           t->x, t->y, t->size, t->size, 16,
           (t->tile >> 12) & 3, !!(t->tile & 0x800), t->slot,
-          i + 1, p->object_pixels[field][i]};
+          i + 1, p->object_pixels[field][n]};
     }
   }
   p->ready = 1;
+}
+
+static void pip_picture_bind_map(SmkPipPicture *p, int field) {
+  if (p->object_map_ready[field] || PPU_forcedBlank(&p->ppu)) return;
+  p->object_map_ready[field] = 1;
+  unsigned n = 0;
+  for (unsigned i = 0; i < s_projected_count[field]; ++i) {
+    const SmkProjectedTile *t = &s_projected[field][i];
+    if (!t->size) continue;
+    if (t->native_slot < 128) {
+      /* The map's high-OAM size postpass runs after its graphics programs.
+       * Resolve that final size from this field's uploaded OAM, rather than
+       * the cleared high bytes present when the clamp observer ran. */
+      SmkProjectedTile actual = *t;
+      unsigned pair = p->ppu.highOam[t->native_slot / 4] >>
+          ((t->native_slot & 3) * 2);
+      actual.size = (pair & 2) ? 16 : 8;
+      p->objects[field][n].width = p->objects[field][n].height = actual.size;
+      smk_projected_pixels(&p->ppu, &actual, p->object_pixels[field][n]);
+    }
+    ++n;
+  }
 }
 
 static void pip_picture_line(int line) {
@@ -182,6 +212,10 @@ static void pip_picture_line(int line) {
   memcpy(&p->ppu, g_ppu, PPU_SAVESTATE_REGS_SIZE);
   memcpy(p->ppu.oam, g_ppu->oam, sizeof(p->ppu.oam));
   memcpy(p->ppu.highOam, g_ppu->highOam, sizeof(p->ppu.highOam));
+  pip_picture_bind_map(p, field);
+  for (int slot = 28; slot < 124; ++slot)
+    if (p->object_hide[field][slot / 8] & (1u << (slot & 7)))
+      p->ppu.oam[slot * 2] = (p->ppu.oam[slot * 2] & 255) | 0xe000;
   PpuSetExtraObjects(&p->ppu, p->objects[field], p->object_count[field]);
   for (int slot = 0; slot < 8; ++slot) {
     unsigned position = p->ppu.oam[slot * 2];
@@ -411,6 +445,7 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
         int oy = p->primary_oam[slot * 2] >> 8;
         int hidden = oy == 0xe0 || slot < 8 ||
             (slot >= 16 && slot < 28) || slot >= 124;
+        hidden |= !!(p->object_hide[p->lower][slot / 8] & (1u << (slot & 7)));
         p->ppu.oam[slot * 2] = (p->primary_oam[slot * 2] & 255) |
             (uint16_t)(hidden ? 0xe0 : (oy - base - native_y) & 255) << 8;
       }
@@ -899,8 +934,11 @@ static void load_extra(SaveLoadInfo *sli, uint32_t version) {
     s_projected_count[i] = snapshot.projected_count[i] <= kSmkExtraTiles
         ? snapshot.projected_count[i] : 0;
     for (unsigned n = 0; n < s_projected_count[i]; ++n)
-      if ((s_projected[i][n].size != 8 && s_projected[i][n].size != 16) ||
-          s_projected[i][n].slot > 127) {
+      if ((s_projected[i][n].size != 8 && s_projected[i][n].size != 16 &&
+           !(s_projected[i][n].size == 0 && s_projected[i][n].native_slot < 128)) ||
+          s_projected[i][n].slot > 127 || s_projected[i][n].reserved ||
+          (s_projected[i][n].native_slot != 255 &&
+           (s_projected[i][n].native_slot < 28 || s_projected[i][n].native_slot >= 124))) {
         s_projected_count[i] = 0;
         break;
       }
