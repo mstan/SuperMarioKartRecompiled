@@ -68,9 +68,14 @@ The Driver and Dual layouts keep the original pixel proportions throughout
 each half-height surface, producing wider, shorter windows. Picture in picture
 instead fills the current window with an adaptive primary camera and a smaller,
 separately placed HUD. It retains every native camera row, adds ambient sky
-above and continues the projected track below. The extra track is presentation
-only: the guest keeps its original object projection and culling, so the added
-near-track strip does not invent objects outside the native camera. Sprites keep
+above and continues the projected track and world sprites below. Objects that
+the game rejects specifically at the original horizontal viewport are recovered
+through their original graphics programs on a bounded private bus, then drawn
+through the shared engine's extra-object compositor. Collision, native OAM and
+device execution stay unchanged. The small deterministic picture records are
+included in current-build snapshots, independent of local viewport settings.
+All eight standings move below the main timer, and the inset contains just its
+world view. Sprites keep
 their original pixel proportions. The main camera adapts on resize up to the
 shared 96-column margin budget; beyond that it reduces vertical field. Extreme
 windows requiring fewer than 112 or more than 512 logical rows safely return

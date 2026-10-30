@@ -55,6 +55,8 @@ static bool s_widescreen_enabled;
 static uint8_t s_widescreen_extra;
 static uint32_t s_load_generation;
 
+#include "smk_presentation_objects.h"
+
 /* An elective presentation owns a detached PPU picture. The normal raster,
  * OAM admission/status, HDMA and guest state continue to run exactly once.
  * Only this private picture uses the shared overlay extraction renderer. */
@@ -71,6 +73,11 @@ typedef struct SmkPipPicture {
   uint8_t sky_registers[PPU_SAVESTATE_REGS_SIZE];
   uint8_t field_live[2][kSmkViewportHeight];
   SmkDisplayRect mirror;
+  PpuExtraObject objects[2][kSmkExtraTiles];
+  uint16_t object_pixels[2][kSmkExtraTiles][256];
+  unsigned object_count[2];
+  uint16_t primary_oam[256];
+  uint8_t primary_high_oam[32];
   int lower, ready, last_ground, have_sky, rear_view;
 } SmkPipPicture;
 static SmkPipPicture *s_pip;
@@ -84,13 +91,16 @@ static void pip_picture_begin(void) {
   if (!s_pip) return;
   SmkPipPicture *p = s_pip;
   memcpy(&p->ppu, g_ppu, sizeof(p->ppu));
+  memset(&p->ppu.mode7Hd, 0, sizeof(p->ppu.mode7Hd));
   PpuClearOverlayBindings(&p->ppu);
+  PpuSetExtraObjects(&p->ppu, NULL, 0);
   PpuSetExtraSpace(&p->ppu, (kSmkMaximumWidth - kSmkNativeWidth) / 2);
   /* SMK's trees are BG3. The shared renderer's ordinary BG3 HUD guard
    * would otherwise cut that scenery at the original 256-column edges. */
   PpuSetWidescreenBg3Widen(&p->ppu, 1);
   PpuBeginDrawing(&p->ppu, (uint8_t *)p->world,
-                  kSmkMaximumWidth * 4, kPpuRenderFlags_NewRenderer);
+                  kSmkMaximumWidth * 4, kPpuRenderFlags_NewRenderer |
+                      kPpuRenderFlags_NoSpriteLimits);
   PpuBindOverlaySurface(&p->ppu, kPpuOverlaySource_Bg2,
                         (uint8_t *)p->bg_hud, kSmkMaximumWidth * 4);
   PpuBindOverlaySurface(&p->ppu, kPpuOverlaySource_Obj,
@@ -103,11 +113,12 @@ static void pip_picture_begin(void) {
                        kPpuOverlayFlag_RemoveFromGame);
   /* Race OAM 0..7 holds standings, 8..15 is Lakitu/the start cloud,
    * 16..23 holds counters, 24..27 carries transient race/menu text, and
-   * 124..127 is the cursor reserve. Only persistent counters are extracted;
-   * Lakitu, dialog text/cursors and racers keep their native relative layout.
+   * 124..127 is the cursor reserve. The detached raster swaps the Lakitu and
+   * counter groups so the shared contiguous overlay captures all persistent
+   * HUD slots in one pass. Dialog/cursors and racers keep their native layout.
    * Hidden HUD X values with bit 8 set must remain negative, rather than
    * becoming a spurious rank column in the widened right margin. */
-  PpuSetOverlayOamRange(&p->ppu, 16, 8);
+  PpuSetOverlayOamRange(&p->ppu, 0, 16);
   uint8_t right_hints[16];
   memset(right_hints, 255, sizeof(right_hints));
   memset(right_hints, 0, 3);
@@ -122,6 +133,17 @@ static void pip_picture_begin(void) {
   memset(p->field_live, 0, sizeof(p->field_live));
   memset(p->rank, 0, sizeof(p->rank));
   memset(p->mode, 0, sizeof(p->mode));
+  for (int field = 0; field < 2; ++field) {
+    p->object_count[field] = s_projected_count[field];
+    for (unsigned i = 0; i < p->object_count[field]; ++i) {
+      const SmkProjectedTile *t = &s_projected[field][i];
+      smk_projected_pixels(&p->ppu, t, p->object_pixels[field][i]);
+      p->objects[field][i] = (PpuExtraObject){
+          t->x, t->y, t->size, t->size, 16,
+          (t->tile >> 12) & 3, !!(t->tile & 0x800), t->slot,
+          i + 1, p->object_pixels[field][i]};
+    }
+  }
   p->ready = 1;
 }
 
@@ -153,11 +175,41 @@ static void pip_picture_line(int line) {
       p->mirror.h = line - p->mirror.y;
     }
   }
+  if (line > kSmkFrameHeight) return;
+  int primary = (line - 1) / kSmkViewportHeight == p->lower;
+  int field = (line - 1) / kSmkViewportHeight;
   int y = line - 1 - p->lower * kSmkViewportHeight;
-  if (y < 0 || y >= kSmkViewportHeight) return;
   memcpy(&p->ppu, g_ppu, PPU_SAVESTATE_REGS_SIZE);
   memcpy(p->ppu.oam, g_ppu->oam, sizeof(p->ppu.oam));
   memcpy(p->ppu.highOam, g_ppu->highOam, sizeof(p->ppu.highOam));
+  PpuSetExtraObjects(&p->ppu, p->objects[field], p->object_count[field]);
+  for (int slot = 0; slot < 8; ++slot) {
+    unsigned position = p->ppu.oam[slot * 2];
+    if ((position >> 8) != 0xe0) {
+      /* These semantic HUD pairs are intentionally rehosted even when the
+       * native layout parks them outside X. Fixed authored pair/row spacing
+       * prevents hidden9-bit coordinates contaminating the private Y byte. */
+      p->ppu.oam[slot * 2] = (slot & 1 ? 224 : 232) |
+          (field * 112 + 32 + (slot / 2) * 17) << 8;
+      p->ppu.highOam[slot / 4] &= ~(1u << ((slot & 3) * 2));
+      /* Position numerals occupy one8x8 tile in the font sheet. Their parked
+       * native slots retain a large-size bit, which would expose the next
+       * digit alongside each numeral when rehosted. */
+      if (slot & 1)
+        p->ppu.highOam[slot / 4] &= ~(2u << ((slot & 3) * 2));
+    }
+    unsigned a = slot + 8, b = slot + 16;
+    uint16_t lo = p->ppu.oam[a * 2], hi = p->ppu.oam[a * 2 + 1];
+    p->ppu.oam[a * 2] = p->ppu.oam[b * 2];
+    p->ppu.oam[a * 2 + 1] = p->ppu.oam[b * 2 + 1];
+    p->ppu.oam[b * 2] = lo; p->ppu.oam[b * 2 + 1] = hi;
+    unsigned shift = (slot & 3) * 2;
+    unsigned bits_a = (p->ppu.highOam[a / 4] >> shift) & 3;
+    unsigned bits_b = (p->ppu.highOam[b / 4] >> shift) & 3;
+    p->ppu.highOam[a / 4] = (p->ppu.highOam[a / 4] & ~(3u << shift)) | bits_b << shift;
+    p->ppu.highOam[b / 4] = (p->ppu.highOam[b / 4] & ~(3u << shift)) | bits_a << shift;
+  }
+  if (!primary) { PpuDrawDetachedLine(&p->ppu, line); return; }
   p->mode[y] = PPU_forcedBlank(g_ppu) ? 0xff : PPU_mode(g_ppu);
   if (!p->have_sky && p->mode[y] == 0) {
     memcpy(p->sky_registers, g_ppu, sizeof(p->sky_registers));
@@ -167,6 +219,9 @@ static void pip_picture_line(int line) {
   if (p->mode[y] == 7) {
     p->last_ground = y;
     memcpy(p->last_registers, g_ppu, sizeof(p->last_registers));
+    memcpy(p->primary_oam, g_ppu->oam, sizeof(p->primary_oam));
+    memcpy(p->primary_high_oam, g_ppu->highOam,
+           sizeof(p->primary_high_oam));
     /* SMK draws the large position digit with two HDMA color windows, not
      * sprites. Export that native mask as an additive HUD plane, then omit
      * its color addition from the independent world picture. */
@@ -192,7 +247,11 @@ static void pip_picture_line(int line) {
       p->ppu.cgadsub = 0;
     }
   }
-  ppu_runLine(&p->ppu, line);
+  PpuDrawDetachedLine(&p->ppu, line);
+}
+
+const uint32_t *SmkPipSurfacePixels(void) {
+  return s_pip && s_pip->ready ? s_pip->world : NULL;
 }
 
 int SmkPipSurfaceCrop(int lower, SmkDisplayRect *crop) {
@@ -200,7 +259,7 @@ int SmkPipSurfaceCrop(int lower, SmkDisplayRect *crop) {
   if (s_pip->rear_view && lower != s_pip->lower &&
       s_pip->mirror.w > 0 && s_pip->mirror.h > 0) {
     *crop = s_pip->mirror;
-    crop->x += (SmkDisplayFrameWidth() - kSmkNativeWidth) / 2;
+    crop->x += (kSmkMaximumWidth - kSmkNativeWidth) / 2;
     return 1;
   }
   int first = 0, last = kSmkViewportHeight - 1;
@@ -208,7 +267,7 @@ int SmkPipSurfaceCrop(int lower, SmkDisplayRect *crop) {
   while (last >= first && !s_pip->field_live[lower][last]) --last;
   if (last < first) return 0;
   *crop = (SmkDisplayRect){0, lower * kSmkViewportHeight + first,
-                          SmkDisplayFrameWidth(), last - first + 1};
+                          kSmkMaximumWidth, last - first + 1};
   return 1;
 }
 
@@ -322,7 +381,7 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
         for (int layer = 2; layer < 4; ++layer)
           p->ppu.vScroll[layer] += base + native_y;
         p->ppu.renderBuffer = (uint8_t *)scratch;
-        ppu_draw_whole_line_legacy(&p->ppu, 1);
+        PpuDrawDetachedLine(&p->ppu, 1);
         memcpy(row, scratch + left, w * sizeof(uint32_t));
       } else {
         for (int x = 0; x < w; ++x) row[x] = sky;
@@ -345,7 +404,27 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
        * renderer writes one bounded scratch row and samples native_y+1. */
       p->ppu.m7matrix[7] = (int16_t)(p->matrix[last][7] + base + native_y);
       p->ppu.renderBuffer = (uint8_t *)scratch;
-      ppu_draw_whole_line_legacy(&p->ppu, 1);
+      /* Continue world objects across the old half-screen bottom as well.
+       * Rebase only this detached raster; parked OAM and HUD stay hidden. */
+      PpuClearOverlayBindings(&p->ppu);
+      memcpy(p->ppu.oam, p->primary_oam, sizeof(p->primary_oam));
+      memcpy(p->ppu.highOam, p->primary_high_oam,
+             sizeof(p->primary_high_oam));
+      for (int slot = 0; slot < 128; ++slot) {
+        int oy = p->primary_oam[slot * 2] >> 8;
+        int hidden = oy == 0xe0 || slot < 8 ||
+            (slot >= 16 && slot < 28) || slot >= 124;
+        p->ppu.oam[slot * 2] = (p->primary_oam[slot * 2] & 255) |
+            (uint16_t)(hidden ? 0xe0 : (oy - base - native_y) & 255) << 8;
+      }
+      unsigned count = p->object_count[p->lower];
+      for (unsigned i = 0; i < count; ++i)
+        p->objects[p->lower][i].y -= base + native_y;
+      PpuSetExtraObjects(&p->ppu, p->objects[p->lower], count);
+      p->ppu.screenEnabled[0] |= 0x10;
+      PpuDrawDetachedLine(&p->ppu, 1);
+      for (unsigned i = 0; i < count; ++i)
+        p->objects[p->lower][i].y += base + native_y;
       memcpy(row, scratch + left, w * sizeof(uint32_t));
     }
   }
@@ -366,6 +445,13 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
   pip_blit(p,w,h,p->rank,kSmkNativeWidth,216,72,40,36,
             w-margin-HUD_SIZE(40),h-margin-HUD_SIZE(36),
             HUD_SIZE(40),HUD_SIZE(36),1);
+  /* Put both four-entry columns below the main timer. This keeps all eight
+   * entries readable without occupying the full height of the driving view. */
+  for (int field = 0; field < 2; ++field)
+    pip_blit(p,w,h,p->obj_hud,kSmkMaximumWidth,96+224,
+              field*kSmkViewportHeight+32,32,68,
+              w-margin-HUD_SIZE(field ? 32 : 68),margin+HUD_SIZE(28),
+              HUD_SIZE(32),HUD_SIZE(68),0);
 #undef HUD_SIZE
   *width = w; *height = h;
   return p->image;
@@ -405,6 +491,10 @@ typedef struct SmkHostSnapshot {
   uint8_t frame_high_oam_start[0x20];
   SmkIrqPpuEvent irq_events[kMaximumIrqEventsPerFrame];
   SmkIrqPpuEvent race_irq_events[4];
+  /* Pointer-free, independent of the local viewport choice. Retain these
+   * small display records so current-build rewind redraws the same picture. */
+  SmkProjectedTile projected[2][kSmkExtraTiles];
+  uint16_t projected_count[2];
 } SmkHostSnapshot;
 
 static uint32_t read_vector(uint16_t address) {
@@ -455,6 +545,8 @@ static int run_irq(uint64_t deadline) {
 }
 
 static void run_one_frame(void) {
+  smk_projected_register();
+  smk_projected_begin();
   if (!s_initialized) {
     cpu_state_init(&g_cpu, g_ram);
     s_resume_pc = read_vector(0xfffcu);
@@ -761,6 +853,9 @@ static void save_extra(SaveLoadInfo *sli) {
   memcpy(snapshot.irq_events, s_irq_events, sizeof(snapshot.irq_events));
   memcpy(snapshot.race_irq_events, s_race_irq_events,
          sizeof(snapshot.race_irq_events));
+  memcpy(snapshot.projected, s_projected, sizeof(snapshot.projected));
+  snapshot.projected_count[0] = (uint16_t)s_projected_count[0];
+  snapshot.projected_count[1] = (uint16_t)s_projected_count[1];
   sli->func(sli, &snapshot, sizeof(snapshot));
 }
 
@@ -799,6 +894,17 @@ static void load_extra(SaveLoadInfo *sli, uint32_t version) {
   memcpy(s_irq_events, snapshot.irq_events, sizeof(s_irq_events));
   memcpy(s_race_irq_events, snapshot.race_irq_events,
          sizeof(s_race_irq_events));
+  memcpy(s_projected, snapshot.projected, sizeof(s_projected));
+  for (int i = 0; i < 2; ++i) {
+    s_projected_count[i] = snapshot.projected_count[i] <= kSmkExtraTiles
+        ? snapshot.projected_count[i] : 0;
+    for (unsigned n = 0; n < s_projected_count[i]; ++n)
+      if ((s_projected[i][n].size != 8 && s_projected[i][n].size != 16) ||
+          s_projected[i][n].slot > 127) {
+        s_projected_count[i] = 0;
+        break;
+      }
+  }
 }
 
 static void state_loaded(uint32_t version) {
@@ -812,6 +918,7 @@ static void state_loaded(uint32_t version) {
 }
 
 static void session_reset(void) {
+  smk_projected_begin();
   s_load_generation++;
   if (s_pip) s_pip->ready = 0;
   s_initialized = false;
