@@ -156,7 +156,7 @@ static void pip_picture_begin(void) {
 }
 
 static void pip_picture_bind_map(SmkPipPicture *p, int field) {
-  if (p->object_map_ready[field] || PPU_forcedBlank(&p->ppu)) return;
+  if (p->object_map_ready[field] || (p->ppu.inidisp & 0x80)) return;
   p->object_map_ready[field] = 1;
   unsigned n = 0;
   for (unsigned i = 0; i < s_projected_count[field]; ++i) {
