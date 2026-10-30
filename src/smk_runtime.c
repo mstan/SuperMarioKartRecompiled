@@ -186,7 +186,7 @@ static void pip_picture_line(int line) {
   /* The native rear-view mirror has its own small aperture. Its inverted
    * colour windows subtract the surround to black; forced-blank trimming
    * alone cannot remove that matte. Use the aperture, never image colours. */
-  if (line <= kSmkFrameHeight && p->rear_view &&
+  if (line <= kSmkFrameHeight &&
       (line - 1) / kSmkViewportHeight != p->lower &&
       !PPU_forcedBlank(g_ppu) && GET_WINDOW_FLAGS(g_ppu, 5) == 0x0f &&
       (g_ppu->cgadsub & 0x80) && (g_ppu->cgwsel & 0x30) == 0x10 &&
@@ -287,19 +287,57 @@ const uint32_t *SmkPipSurfacePixels(void) {
 
 int SmkPipSurfaceCrop(int lower, SmkDisplayRect *crop) {
   if (!s_pip || !s_pip->ready || lower < 0 || lower > 1) return 0;
-  if (s_pip->rear_view && lower != s_pip->lower &&
+  /* Camera RAM changes before the next raster has necessarily switched.
+   * Follow this picture's actual colour-window aperture, including the
+   * transition frame, rather than cropping an old mirror as a new map. */
+  if (lower != s_pip->lower &&
       s_pip->mirror.w > 0 && s_pip->mirror.h > 0) {
     *crop = s_pip->mirror;
     crop->x += (kSmkMaximumWidth - kSmkNativeWidth) / 2;
     return 1;
   }
-  int first = 0, last = kSmkViewportHeight - 1;
-  while (first <= last && !s_pip->field_live[lower][first]) ++first;
-  while (last >= first && !s_pip->field_live[lower][last]) --last;
-  if (last < first) return 0;
+  /* The race IRQ program blanks at107/219 and resumes the lower field
+   * after114 ($808B37/$808B73/$808B9C). Its picture aperture is fixed.
+   * A deferred blank event can leave the final five raster rows live for
+   * one frame; fitting those as extra picture rows makes the PiP breathe.
+   * Keep geometry tied to that authored aperture, independently of pixel
+   * colours and of whether the last blank event was delivered this frame. */
+  int first = lower ? 3 : 0, last = 106;
+  int live = 0;
+  for (int y = first; y <= last; ++y)
+    live |= s_pip->field_live[lower][y];
+  if (!live) return 0;
   *crop = (SmkDisplayRect){0, lower * kSmkViewportHeight + first,
                           kSmkMaximumWidth, last - first + 1};
   return 1;
+}
+
+static void pip_picture_rebase_objects(SmkPipPicture *p, int native_y) {
+  int base = p->lower * kSmkViewportHeight;
+  PpuClearOverlayBindings(&p->ppu);
+  memcpy(p->ppu.oam, p->primary_oam, sizeof(p->primary_oam));
+  memcpy(p->ppu.highOam, p->primary_high_oam,
+         sizeof(p->primary_high_oam));
+  for (int slot = 0; slot < 128; ++slot) {
+    int oy = p->primary_oam[slot * 2] >> 8;
+    int hidden = oy == 0xe0 || slot < 8 ||
+        (slot >= 16 && slot < 28) || slot >= 124;
+    hidden |= !!(p->object_hide[p->lower][slot / 8] & (1u << (slot & 7)));
+    p->ppu.oam[slot * 2] = (p->primary_oam[slot * 2] & 255) |
+        (uint16_t)(hidden ? 0xe0 : (oy - base - native_y) & 255) << 8;
+  }
+  /* Keep the native high-OAM bits: inactive Lakitu poses use X=256 to
+   * hide their tiles, independently of the parked Y=$e0 sentinel. */
+  unsigned count = p->object_count[p->lower];
+  for (unsigned i = 0; i < count; ++i)
+    p->objects[p->lower][i].y -= base + native_y;
+  PpuSetExtraObjects(&p->ppu, p->objects[p->lower], count);
+}
+
+static void pip_picture_restore_object_y(SmkPipPicture *p, int native_y) {
+  int delta = p->lower * kSmkViewportHeight + native_y;
+  for (unsigned i = 0; i < p->object_count[p->lower]; ++i)
+    p->objects[p->lower][i].y += delta;
 }
 
 static void pip_blit(SmkPipPicture *p, int width, int height,
@@ -406,16 +444,37 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
     if (native_y < 0) {
       if (p->have_sky && native_y >= -sky_top) {
         memcpy(&p->ppu, p->sky_registers, sizeof(p->sky_registers));
-        /* BG2 is HUD; OBJ is already present only in captured native rows. */
-        p->ppu.screenEnabled[0] &= 0x0c;
+        /* Continue Lakitu and other admitted world sprites through the old
+         * upper edge, alongside BG3/4 scenery. BG2 remains a separate HUD. */
+        p->ppu.screenEnabled[0] = (p->ppu.screenEnabled[0] & 0x0c) | 0x10;
         p->ppu.screenEnabled[1] &= 0x0c;
         for (int layer = 2; layer < 4; ++layer)
           p->ppu.vScroll[layer] += base + native_y;
         p->ppu.renderBuffer = (uint8_t *)scratch;
+        pip_picture_rebase_objects(p, native_y);
         PpuDrawDetachedLine(&p->ppu, 1);
+        pip_picture_restore_object_y(p, native_y);
         memcpy(row, scratch + left, w * sizeof(uint32_t));
       } else {
-        for (int x = 0; x < w; ++x) row[x] = sky;
+        /* Above the scenery's tilemap band, retain a flat sky but still
+         * draw sprites. The final OBJ depth preserves native/recovered
+         * object ordering and opacity, including opaque black pixels. */
+        memcpy(&p->ppu, p->have_sky ? p->sky_registers : p->last_registers,
+               sizeof(p->last_registers));
+        p->ppu.screenEnabled[0] = 0x10;
+        p->ppu.screenEnabled[1] = 0;
+        p->ppu.cgadsub = 0;
+        p->ppu.cgwsel = 0x30;
+        p->ppu.renderBuffer = (uint8_t *)scratch;
+        pip_picture_rebase_objects(p, native_y);
+        PpuDrawDetachedLine(&p->ppu, 1);
+        pip_picture_restore_object_y(p, native_y);
+        for (int x = 0; x < w; ++x) {
+          int screen_x = left + x - 96;
+          unsigned pixel = p->ppu.bgBuffers[0].data[
+              screen_x + kPpuExtraLeftRight] & 255;
+          row[x] = pixel ? scratch[left + x] : sky;
+        }
       }
     } else if (native_y <= last) {
       memcpy(row, p->world + (base + native_y) * kSmkMaximumWidth + left,
@@ -437,26 +496,10 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
       p->ppu.renderBuffer = (uint8_t *)scratch;
       /* Continue world objects across the old half-screen bottom as well.
        * Rebase only this detached raster; parked OAM and HUD stay hidden. */
-      PpuClearOverlayBindings(&p->ppu);
-      memcpy(p->ppu.oam, p->primary_oam, sizeof(p->primary_oam));
-      memcpy(p->ppu.highOam, p->primary_high_oam,
-             sizeof(p->primary_high_oam));
-      for (int slot = 0; slot < 128; ++slot) {
-        int oy = p->primary_oam[slot * 2] >> 8;
-        int hidden = oy == 0xe0 || slot < 8 ||
-            (slot >= 16 && slot < 28) || slot >= 124;
-        hidden |= !!(p->object_hide[p->lower][slot / 8] & (1u << (slot & 7)));
-        p->ppu.oam[slot * 2] = (p->primary_oam[slot * 2] & 255) |
-            (uint16_t)(hidden ? 0xe0 : (oy - base - native_y) & 255) << 8;
-      }
-      unsigned count = p->object_count[p->lower];
-      for (unsigned i = 0; i < count; ++i)
-        p->objects[p->lower][i].y -= base + native_y;
-      PpuSetExtraObjects(&p->ppu, p->objects[p->lower], count);
+      pip_picture_rebase_objects(p, native_y);
       p->ppu.screenEnabled[0] |= 0x10;
       PpuDrawDetachedLine(&p->ppu, 1);
-      for (unsigned i = 0; i < count; ++i)
-        p->objects[p->lower][i].y += base + native_y;
+      pip_picture_restore_object_y(p, native_y);
       memcpy(row, scratch + left, w * sizeof(uint32_t));
     }
   }
