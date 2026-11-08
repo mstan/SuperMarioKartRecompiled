@@ -230,12 +230,11 @@ void SmkConfigureWidescreen(int enabled, int extra_per_side) {
 }
 
 int SmkGameplayActive(void) {
-  const unsigned int lap = g_ram[0x10c1];
-  const unsigned int max_lap = g_ram[0x10f9];
-  const bool lap_active =
-      lap >= 0x7f && lap <= 0x85 &&
-      max_lap >= 0x7f && max_lap <= 0x85;
-  return s_frame_hdmaen == 0xfe || lap_active;
+  /* The current race raster uses HDMA channels 1..7. Lap counters survive
+   * leaving an attract race, including on character select, so they cannot
+   * identify the picture being presented. Use this frame's captured hardware
+   * setup; it is also restored with the current-build host snapshot. */
+  return s_frame_hdmaen == 0xfe;
 }
 
 void SmkDrawPpuFrame(void) {
@@ -256,9 +255,9 @@ void SmkDrawPpuFrame(void) {
   memcpy(cpu_high_oam, g_ppu->highOam, sizeof(cpu_high_oam));
   memcpy(cpu_dma_channels, g_dma->channel, sizeof(cpu_dma_channels));
   if (raster_trace_enabled()) {
-    fprintf(stderr, "[smk-raster] frame=%u hdma=%02x events=%u",
+    fprintf(stderr, "[smk-raster] frame=%u hdma=%02x events=%u layout=%s",
             s_host_frames ? s_host_frames - 1u : 0u, s_frame_hdmaen,
-            s_irq_event_count);
+            s_irq_event_count, SmkGameplayActive() ? "race" : "menu");
     for (uint8_t i = 0; i < s_irq_event_count; i++) {
       unsigned changed = 0;
       for (size_t j = 0; j < sizeof(s_irq_events[i].changed); j++)

@@ -38,7 +38,8 @@ if(BUILD_TESTING)
     add_executable(smk_display_test
         tests/smk_display_test.c
         src/smk_display.c)
-    target_include_directories(smk_display_test PRIVATE src)
+    target_include_directories(smk_display_test PRIVATE
+        src ${SNESRECOMP_ROOT}/runner/src)
     add_test(NAME smk_display_geometry
         COMMAND $<TARGET_FILE:smk_display_test>)
 endif()

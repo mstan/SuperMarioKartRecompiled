@@ -390,13 +390,13 @@ static void single_window_size(SmkAspectMode aspect,
                                int *width, int *height) {
   if (aspect == kSmkAspect21x9) {
     *width = 1260;
-    *height = 540;
+    *height = 270;
   } else if (aspect == kSmkAspect16x9) {
     *width = 960;
-    *height = 540;
+    *height = 270;
   } else {
     *width = 768;
-    *height = 576;
+    *height = 288;
   }
 }
 
@@ -408,11 +408,11 @@ static void resize_for_mode(SDL_Window *window, SmkViewportMode mode,
       gameplay_active ? SmkDisplayGetAspect() : kSmkAspectNative;
   if (mode == kSmkViewportDual) {
     if (aspect == kSmkAspect21x9)
-      SDL_SetWindowSize(window, 1792, 384);
+      SDL_SetWindowSize(window, 1792, 192);
     else if (aspect == kSmkAspect16x9)
-      SDL_SetWindowSize(window, 1536, 432);
+      SDL_SetWindowSize(window, 1536, 216);
     else
-      SDL_SetWindowSize(window, 1280, 480);
+      SDL_SetWindowSize(window, 1280, 240);
   } else if (mode == kSmkViewportDriver && gameplay_active) {
     int width;
     int height;
