@@ -94,7 +94,7 @@ static void pip_picture_begin(void) {
   if (!s_pip) return;
   SmkPipPicture *p = s_pip;
   memcpy(&p->ppu, g_ppu, sizeof(p->ppu));
-  memset(&p->ppu.mode7Hd, 0, sizeof(p->ppu.mode7Hd));
+  PpuSetHdFrameCapture(&p->ppu, NULL);
   PpuClearOverlayBindings(&p->ppu);
   PpuSetExtraObjects(&p->ppu, NULL, 0);
   PpuSetExtraSpace(&p->ppu, (kSmkMaximumWidth - kSmkNativeWidth) / 2);
