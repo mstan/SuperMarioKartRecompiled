@@ -60,9 +60,30 @@ After regeneration creates `src/gen/*.c`:
 The desktop build opens the shared recomp-ui launcher, verifies the selected
 ROM, and exposes the preloaded Mods catalog. The viewport feature can preserve
 the original stacked screen, automatically switch to two side-by-side gameplay
-views, or show only the driver view. Each race view keeps the original pixel
-proportions, including sprites, HUD and terrain, so the half-height surfaces
-produce wider, shorter windows. Menus always return to one full-height view,
+views, show only the driver view, or put the secondary screen in a small
+top-left picture in picture. In picture in picture, press SNES X (keyboard S)
+to cycle Map, Rear view, and Off once per press. Select keeps its native behavior.
+Real two-player races keep both full-sized views; menus keep the full picture.
+The Driver and Dual layouts keep the original pixel proportions throughout
+each half-height surface, producing wider, shorter windows. Picture in picture
+instead fills the current window with an adaptive primary camera and a smaller,
+separately placed HUD. It retains every native camera row, adds ambient sky
+above and continues the projected track and world sprites below. Objects that
+the game rejects specifically at the original horizontal viewport are recovered
+through their original graphics programs on a bounded private bus, then drawn
+through the shared engine's extra-object compositor. Collision, native OAM and
+device execution stay unchanged. The small deterministic picture records are
+included in current-build snapshots, independent of local viewport settings.
+The same continuation covers airborne course-object shadows. Map racer icons
+use their true projected positions instead of the original edge clamps; their
+final size comes from each camera field's completed OAM upload. Both changes
+affect the private picture only. Terrain-effect selection remains native.
+All eight standings move below the main timer, and the inset contains just its
+world view. Sprites keep
+their original pixel proportions. The main camera adapts on resize up to the
+shared 96-column margin budget; beyond that it reduces vertical field. Extreme
+windows requiring fewer than 112 or more than 512 logical rows safely return
+to the proportional native view. Menus always return to one full-height view,
 including after an attract race. Its secondary-surface option can keep the
 second view attached or place it in a separate movable window. The independent
 Expanded widescreen feature renders real additional PPU columns for 16:9 or

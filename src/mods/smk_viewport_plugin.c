@@ -28,6 +28,8 @@ static void smk_viewport_activate(void) {
         SmkDisplaySetMode(kSmkViewportAutoDual);
       else if (strcmp(option.value, "driver") == 0)
         SmkDisplaySetMode(kSmkViewportDriver);
+      else if (strcmp(option.value, "pip") == 0)
+        SmkDisplaySetMode(kSmkViewportPip);
       else
         SmkDisplaySetMode(kSmkViewportOriginal);
     } else if (strcmp(option.id, "secondary") == 0) {

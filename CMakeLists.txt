@@ -73,6 +73,7 @@ add_executable(SuperMarioKartSNESRecompHeadless
     src/headless_main.c
     src/smk_snapshot_check.c
     src/smk_runtime.c
+    src/smk_display.c
 )
 
 # The desktop host takes the REAL host_report.c: it owns the always-on

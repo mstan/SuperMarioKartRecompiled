@@ -345,15 +345,56 @@ static void SDLCALL audio_callback(void *userdata, Uint8 *stream, int len) {
 #endif
 
 static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
-                          int gameplay_active) {
+                          SDL_Texture **pip_texture, SDL_Texture **inset_texture,
+                          const SmkRacePresentation *race, int pip_hidden) {
   int width = 0;
   int height = 0;
   snesrecomp_sdl_get_render_output_size(renderer, &width, &height);
   SmkDisplayView views[2];
-  int count = SmkDisplayBuildViews(
-      SmkDisplayGetMode(), gameplay_active,
-      SmkDisplayGetAspect(), width, height, views);
+  int pip = SmkDisplayGetMode() == kSmkViewportPip;
+  int count = pip
+      ? SmkDisplayBuildPipViews(race, pip_hidden, SmkDisplayGetAspect(),
+                                width, height, views)
+      : SmkDisplayBuildViews(SmkDisplayGetMode(), race->gameplay,
+                              SmkDisplayGetAspect(), width, height, views);
+  int picture_width = 0, picture_height = 0;
+  const uint32_t *picture = pip && race->gameplay && race->single_player
+      ? SmkComposePipPicture(width, height, &picture_width, &picture_height)
+      : NULL;
+  if (picture && !*pip_texture) {
+    *pip_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+        SDL_TEXTUREACCESS_STREAMING, kSmkMaximumWidth, kSmkPipMaximumHeight);
+    if (*pip_texture) {
+      snesrecomp_sdl_set_texture_opaque(*pip_texture);
+      snesrecomp_sdl_set_texture_linear(*pip_texture, false);
+    }
+  }
+  if (picture && *pip_texture) {
+    SDL_Rect source = {0, 0, picture_width, picture_height};
+    SDL_Rect destination = {0, 0, width, height};
+    SDL_UpdateTexture(*pip_texture, &source, picture, picture_width * 4);
+    snesrecomp_sdl_render_texture(renderer, *pip_texture, &source, &destination);
+  } else {
+    picture = NULL;
+    /* Unsupported extreme/tall canvas or allocation failure keeps the
+     * proportional native view, rather than stretching it to fill. */
+    if (pip && race->gameplay && race->single_player)
+      SmkDisplayBuildSurfaceView(race->driver_lower, 1, SmkDisplayGetAspect(),
+                                 width, height, &views[0]);
+  }
+  const uint32_t *inset = picture ? SmkPipSurfacePixels() : NULL;
+  if (inset && !*inset_texture) {
+    *inset_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+        SDL_TEXTUREACCESS_STREAMING, kSmkMaximumWidth, kSmkFrameHeight);
+    if (*inset_texture) {
+      snesrecomp_sdl_set_texture_opaque(*inset_texture);
+      snesrecomp_sdl_set_texture_linear(*inset_texture, false);
+    }
+  }
+  if (inset && *inset_texture)
+    SDL_UpdateTexture(*inset_texture, NULL, inset, kSmkMaximumWidth * 4);
   for (int i = 0; i < count; i++) {
+    if (i == 0 && picture) continue;
     SDL_Rect source = {
         views[i].source.x, views[i].source.y,
         views[i].source.w, views[i].source.h,
@@ -362,7 +403,21 @@ static void present_views(SDL_Renderer *renderer, SDL_Texture *texture,
         views[i].destination.x, views[i].destination.y,
         views[i].destination.w, views[i].destination.h,
     };
-    snesrecomp_sdl_render_texture(renderer, texture, &source, &destination);
+    SDL_Texture *view_texture = texture;
+    if (inset && *inset_texture && i == 1) {
+      view_texture = *inset_texture;
+      SmkDisplayRect crop;
+      if (SmkPipSurfaceCrop(!race->driver_lower, &crop)) {
+        source = (SDL_Rect){crop.x, crop.y, crop.w, crop.h};
+        int h = destination.w * crop.h * 12 / (crop.w * 7);
+        if (h <= destination.h) destination.h = h > 0 ? h : 1;
+        else {
+          int w = destination.h * crop.w * 7 / (crop.h * 12);
+          destination.w = w > 0 ? w : 1;
+        }
+      }
+    }
+    snesrecomp_sdl_render_texture(renderer, view_texture, &source, &destination);
   }
 }
 
@@ -413,10 +468,12 @@ static void resize_for_mode(SDL_Window *window, SmkViewportMode mode,
       SDL_SetWindowSize(window, 1536, 216);
     else
       SDL_SetWindowSize(window, 1280, 240);
-  } else if (mode == kSmkViewportDriver && gameplay_active) {
+  } else if ((mode == kSmkViewportDriver || mode == kSmkViewportPip) &&
+             gameplay_active) {
     int width;
     int height;
     single_window_size(aspect, &width, &height);
+    if (mode == kSmkViewportPip) height *= 2;
     SDL_SetWindowSize(window, width, height);
   } else {
     SDL_SetWindowSize(window, 768, 576);
@@ -559,6 +616,8 @@ int main(int argc, char **argv) {
                         SDL_TEXTUREACCESS_STREAMING,
                         SmkDisplayFrameWidth(), kSmkFrameHeight);
   if (!texture) Die("Unable to create the game texture");
+  SDL_Texture *pip_texture = NULL;
+  SDL_Texture *inset_texture = NULL;
   /* Scale quality is per-texture in SDL3 (the SDL2 SDL_HINT_RENDER_SCALE_QUALITY
    * render hint is gone), so this must follow texture creation. And the SNES
    * framebuffer stores RGB in ARGB8888 with the alpha byte left at ZERO: without
@@ -674,6 +733,7 @@ int main(int argc, char **argv) {
   int previous_gameplay_active = 0;
   int previous_detached_active = 0;
   int secondary_user_hidden = 0;
+  SmkPipControls pip_controls = {0};
   while (running) {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
@@ -756,12 +816,15 @@ int main(int argc, char **argv) {
           (launcher_settings.player_src[0] == 1 ? keyboard_input() : 0) |
           controller_input(pads[0]);
       uint32_t player2 = controller_input(pads[1]);
-      if (g_input_record && player1) {
-        fprintf(g_input_record, "%ld:1:%03x\n", frames, player1);
-        fflush(g_input_record);
-      }
-      if (g_input_record && player2) {
-        fprintf(g_input_record, "%ld:2:%03x\n", frames, player2);
+      SmkRacePresentation race = SmkRacePresentationState();
+      uint32_t mapped = SmkPipMapInput(
+          &pip_controls, &race, player1 | (player2 << 12));
+      player1 = mapped & 0xfff;
+      player2 = (mapped >> 12) & 0xfff;
+      if (g_input_record && mapped) {
+        /* The replay format is start:duration:packed mask. Keep both ports
+         * in this one-frame sample, after presentation input mapping. */
+        fprintf(g_input_record, "%ld:1:%06x\n", frames, mapped);
         fflush(g_input_record);
       }
       uint32_t active_controllers =
@@ -794,9 +857,10 @@ int main(int argc, char **argv) {
       frames++;
     }
 
-    int gameplay_active = SmkGameplayActive();
+    SmkRacePresentation race = SmkRacePresentationState();
+    int gameplay_active = race.gameplay;
     SmkViewportMode effective =
-        SmkDisplayEffectiveMode(gameplay_active);
+        SmkDisplayRaceMode(&race);
     int detached_layout =
         secondary_window && gameplay_active &&
         effective == kSmkViewportDual;
@@ -828,7 +892,8 @@ int main(int argc, char **argv) {
     if (detached_layout)
       present_surface(renderer, texture, 0, gameplay_active);
     else
-      present_views(renderer, texture, gameplay_active);
+      present_views(renderer, texture, &pip_texture, &inset_texture,
+                    &race, pip_controls.hidden);
     SDL_RenderPresent(renderer);
 
     if (detached_active) {
@@ -868,6 +933,8 @@ int main(int argc, char **argv) {
   SDL_DestroyRenderer(secondary_renderer);
   SDL_DestroyWindow(secondary_window);
   SDL_DestroyTexture(texture);
+  SDL_DestroyTexture(pip_texture);
+  SDL_DestroyTexture(inset_texture);
   SDL_DestroyRenderer(renderer);
   SDL_DestroyWindow(window);
   SDL_DestroyMutex(g_audio_mutex);
