@@ -1,0 +1,2 @@
+rom_file = smk.sfc
+expected_sha256 = 2ada8919688087be60a6a48cace8f877add60c45d2e5d09e2442faa55be62a49

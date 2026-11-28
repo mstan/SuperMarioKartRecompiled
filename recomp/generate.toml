@@ -1,0 +1,6 @@
+schema = 1
+identity_file = "rom_identity.txt"
+cfg_roots = true
+no_host_root_scan = true
+profiles = ["attract_profile.json"]
+bind_legacy_profiles = true
