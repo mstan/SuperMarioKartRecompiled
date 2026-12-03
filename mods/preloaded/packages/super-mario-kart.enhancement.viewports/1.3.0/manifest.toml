@@ -63,7 +63,7 @@ label = "Detached window"
 
 [[feature]]
 id = "widescreen"
-name = "Expanded widescreen"
+name = "Widescreen"
 description = "Render real additional Mode 7 columns while preserving sprite, HUD and terrain proportions."
 group = "Display"
 default_enabled = true
@@ -75,7 +75,11 @@ label = "Horizontal field"
 description = "Choose the horizontal Mode 7 render extent."
 group = "Display"
 type = "choice"
-default = "16_9"
+default = "fit"
+
+[[option.choice]]
+value = "fit"
+label = "Fit to screen"
 
 [[option.choice]]
 value = "16_9"
@@ -84,6 +88,10 @@ label = "16:9"
 [[option.choice]]
 value = "21_9"
 label = "21:9"
+
+[[option.choice]]
+value = "32_9"
+label = "32:9"
 
 [[plugin]]
 feature = "viewports"

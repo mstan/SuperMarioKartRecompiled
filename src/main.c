@@ -1,5 +1,6 @@
 /* Kart race/view policy; the engine owns all windows and presentation. */
 #include "desktop/host_main.h"
+#include "desktop/widescreen_mod.h"
 #include "common_rtl.h"
 #include "snesrecomp_rom_identity.h"
 #include "smk_runtime.h"
@@ -13,7 +14,9 @@ static int detached(const SmkRacePresentation *race) {
       SmkDisplayRaceMode(race) == kSmkViewportDual;
 }
 static void prepare_frame(int dw, int dh, int *width, int *height) {
-  (void)dw; (void)dh;
+  SnesWidescreenSettings settings = SNES_WIDESCREEN_DEFAULTS;
+  SmkDisplaySetFitWidth(SnesWidescreenFrameWidth(&settings, dw, dh,
+      kSmkNativeWidth, kSmkFrameHeight, kSmkMaximumWidth));
   *width = SmkDisplayFrameWidth(); *height = 224;
   SmkConfigureWidescreen(SmkDisplayGetAspect() != kSmkAspectNative, (*width - 256) / 2);
 }

@@ -108,10 +108,10 @@ static void pip_picture_begin(void) {
                         (uint8_t *)p->bg_hud, kSmkMaximumWidth * 4);
   PpuBindOverlaySurface(&p->ppu, kPpuOverlaySource_Obj,
                         (uint8_t *)p->obj_hud, kSmkMaximumWidth * 4);
-  PpuSetOverlayCapture(&p->ppu, kPpuOverlaySource_Bg2, -96, 0,
+  PpuSetOverlayCapture(&p->ppu, kPpuOverlaySource_Bg2, -kSmkNativeColumn, 0,
                        kSmkMaximumWidth, kSmkFrameHeight,
                        kPpuOverlayFlag_RemoveFromGame);
-  PpuSetOverlayCapture(&p->ppu, kPpuOverlaySource_Obj, -96, 0,
+  PpuSetOverlayCapture(&p->ppu, kPpuOverlaySource_Obj, -kSmkNativeColumn, 0,
                        kSmkMaximumWidth, kSmkFrameHeight,
                        kPpuOverlayFlag_RemoveFromGame);
   /* Race OAM 0..7 holds standings, 8..15 is Lakitu/the start cloud,
@@ -407,7 +407,7 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
   if (!p || !p->ready || p->last_ground < 64 ||
       output_width <= 0 || output_height <= 0) return NULL;
   /* A roughly 192-row camera keeps a stable world scale as the window widens.
-   * Preserve all 256 native columns, up to the shared 96-column side budget.
+   * Preserve all 256 native columns within the full widescreen side budget.
    * Beyond that budget a wider window reveals less vertical field instead of
    * cropping native columns or changing sprite/pixel proportions. */
   int64_t requested_width =
@@ -455,12 +455,12 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
    * evaluation, status updates, raster callbacks or HDMA advancement. */
   uint8_t *saved_buffer = p->ppu.renderBuffer;
   uint32_t scratch[kSmkMaximumWidth];
-  uint32_t sky = p->world[base * kSmkMaximumWidth + 96];
+  uint32_t sky = p->world[base * kSmkMaximumWidth + kSmkNativeColumn];
   unsigned best = 0;
-  for (int x = 96; x < 352; ++x) {
+  for (int x = kSmkNativeColumn; x < kSmkNativeColumn + kSmkNativeWidth; ++x) {
     unsigned count = 0;
     uint32_t color = p->world[base * kSmkMaximumWidth + x];
-    for (int q = 96; q < 352; ++q)
+    for (int q = kSmkNativeColumn; q < kSmkNativeColumn + kSmkNativeWidth; ++q)
       count += p->world[base * kSmkMaximumWidth + q] == color;
     if (count > best) { best = count; sky = color; }
   }
@@ -508,7 +508,7 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
         PpuDrawDetachedLine(&p->ppu, 1);
         pip_picture_restore_object_y(p, native_y);
         for (int x = 0; x < w; ++x) {
-          int screen_x = left + x - 96;
+          int screen_x = left + x - kSmkNativeColumn;
           unsigned pixel = p->ppu.bgBuffers[0].data[
               screen_x + kPpuExtraLeftRight] & 255;
           row[x] = pixel ? scratch[left + x] : sky;
@@ -548,11 +548,11 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
   int source_y = base;
   /* Only actual graphics rectangles are promoted: no opaque blank BG2 tiles
    * from the native top edge can become an uneven black bar. */
-  pip_blit(p,w,h,p->bg_hud,kSmkMaximumWidth,96+144,source_y+4,32,24,
+  pip_blit(p,w,h,p->bg_hud,kSmkMaximumWidth,kSmkNativeColumn+144,source_y+4,32,24,
             (w-HUD_SIZE(32))/2,margin,HUD_SIZE(32),HUD_SIZE(24),0);
-  pip_blit(p,w,h,p->bg_hud,kSmkMaximumWidth,96+176,source_y+4,80,24,
+  pip_blit(p,w,h,p->bg_hud,kSmkMaximumWidth,kSmkNativeColumn+176,source_y+4,80,24,
             w-margin-HUD_SIZE(80),margin,HUD_SIZE(80),HUD_SIZE(24),0);
-  pip_blit(p,w,h,p->obj_hud,kSmkMaximumWidth,96+176,source_y+80,48,24,
+  pip_blit(p,w,h,p->obj_hud,kSmkMaximumWidth,kSmkNativeColumn+176,source_y+80,48,24,
             w-margin-HUD_SIZE(88),h-margin-HUD_SIZE(24),
             HUD_SIZE(48),HUD_SIZE(24),0);
   pip_blit(p,w,h,p->rank,kSmkNativeWidth,216,72,40,36,
@@ -563,9 +563,9 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
   for (int field = 0; field < 2; ++field) {
     int dx = w-margin-HUD_SIZE(field ? 24 : 56);
     int dy = margin+HUD_SIZE(28), sy = field*kSmkViewportHeight+32;
-    pip_blit(p,w,h,p->obj_hud,kSmkMaximumWidth,96+224,sy,8,68,
+    pip_blit(p,w,h,p->obj_hud,kSmkMaximumWidth,kSmkNativeColumn+224,sy,8,68,
               dx,dy,HUD_SIZE(8),HUD_SIZE(68),0);
-    pip_blit(p,w,h,p->obj_hud,kSmkMaximumWidth,96+240,sy,16,68,
+    pip_blit(p,w,h,p->obj_hud,kSmkMaximumWidth,kSmkNativeColumn+240,sy,16,68,
               dx+HUD_SIZE(8),dy,HUD_SIZE(16),HUD_SIZE(68),0);
   }
 #undef HUD_SIZE

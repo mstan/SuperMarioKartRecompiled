@@ -4,6 +4,7 @@
 static SmkViewportMode g_mode = kSmkViewportOriginal;
 static SmkAspectMode g_aspect = kSmkAspectNative;
 static int g_secondary_detached;
+static int g_fit_width = kSmk16x9Width;
 
 static SmkDisplayRect fit_source(int output_width, int output_height,
                                 int source_width, int source_height) {
@@ -43,12 +44,21 @@ SmkAspectMode SmkDisplayGetAspect(void) {
   return g_aspect;
 }
 
-int SmkDisplayFrameWidth(void) {
-  switch (g_aspect) {
+static int width_for_aspect(SmkAspectMode aspect) {
+  switch (aspect) {
     case kSmkAspect16x9: return kSmk16x9Width;
     case kSmkAspect21x9: return kSmk21x9Width;
+    case kSmkAspect32x9: return kSmk32x9Width;
+    case kSmkAspectFit: return g_fit_width;
     default: return kSmkNativeWidth;
   }
+}
+
+int SmkDisplayFrameWidth(void) { return width_for_aspect(g_aspect); }
+
+void SmkDisplaySetFitWidth(int width) {
+  if (width >= kSmkNativeWidth && width <= kSmkMaximumWidth)
+    g_fit_width = width;
 }
 
 void SmkDisplaySetSecondaryDetached(int detached) {
@@ -157,6 +167,8 @@ const char *SmkDisplayAspectName(SmkAspectMode aspect) {
   switch (aspect) {
     case kSmkAspect16x9: return "16:9";
     case kSmkAspect21x9: return "21:9";
+    case kSmkAspect32x9: return "32:9";
+    case kSmkAspectFit: return "Fit to screen";
     default: return "4:3";
   }
 }
@@ -172,10 +184,7 @@ int SmkDisplayBuildViews(SmkViewportMode mode, int gameplay_active,
       !gameplay_active ? kSmkViewportOriginal
                       : (mode == kSmkViewportAutoDual ? kSmkViewportDual : mode);
   int wide_gameplay = aspect != kSmkAspectNative && gameplay_active;
-  int frame_width =
-      aspect == kSmkAspect21x9
-          ? kSmk21x9Width
-          : (aspect == kSmkAspect16x9 ? kSmk16x9Width : kSmkNativeWidth);
+  int frame_width = width_for_aspect(aspect);
   int source_width = wide_gameplay ? frame_width : kSmkNativeWidth;
   int source_x =
       wide_gameplay ? 0 : (frame_width - kSmkNativeWidth) / 2;
@@ -220,14 +229,8 @@ int SmkDisplayBuildSurfaceView(int lower_surface, int gameplay_active,
     return 0;
 
   int wide_gameplay = gameplay_active && aspect != kSmkAspectNative;
-  int source_width =
-      wide_gameplay
-          ? (aspect == kSmkAspect21x9 ? kSmk21x9Width : kSmk16x9Width)
-          : kSmkNativeWidth;
-  int frame_width =
-      aspect == kSmkAspect21x9
-          ? kSmk21x9Width
-          : (aspect == kSmkAspect16x9 ? kSmk16x9Width : kSmkNativeWidth);
+  int source_width = wide_gameplay ? width_for_aspect(aspect) : kSmkNativeWidth;
+  int frame_width = width_for_aspect(aspect);
   view->source =
       (SmkDisplayRect){wide_gameplay ? 0
                                     : (frame_width - kSmkNativeWidth) / 2,

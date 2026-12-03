@@ -15,6 +15,8 @@ typedef enum SmkAspectMode {
   kSmkAspectNative = 0,
   kSmkAspect16x9,
   kSmkAspect21x9,
+  kSmkAspectFit,
+  kSmkAspect32x9,
   kSmkAspectModeCount,
 } SmkAspectMode;
 
@@ -22,7 +24,9 @@ enum {
   kSmkNativeWidth = 256,
   kSmk16x9Width = 342,
   kSmk21x9Width = 448,
-  kSmkMaximumWidth = kSmk21x9Width,
+  kSmk32x9Width = 682,
+  kSmkMaximumWidth = kSmk32x9Width,
+  kSmkNativeColumn = (kSmkMaximumWidth - kSmkNativeWidth) / 2,
   kSmkFrameHeight = 224,
   kSmkViewportHeight = 112,
   kSmkPipMaximumHeight = 512,
@@ -72,6 +76,7 @@ SmkViewportMode SmkDisplayEffectiveMode(int race_active);
 void SmkDisplaySetAspect(SmkAspectMode aspect);
 SmkAspectMode SmkDisplayGetAspect(void);
 int SmkDisplayFrameWidth(void);
+void SmkDisplaySetFitWidth(int width);
 void SmkDisplaySetSecondaryDetached(int detached);
 int SmkDisplaySecondaryDetached(void);
 const char *SmkDisplayModeName(SmkViewportMode mode);

@@ -56,7 +56,7 @@ static void smk_viewport_activate(void) {
 static void smk_widescreen_activate(void) {
   const RecompLauncherCModProvider *provider =
       snes_mod_runtime_launcher_provider_c();
-  SmkDisplaySetAspect(kSmkAspect16x9);
+  SmkDisplaySetAspect(kSmkAspectFit);
   if (!provider || !provider->feature_option_get)
     return;
 
@@ -71,7 +71,9 @@ static void smk_widescreen_activate(void) {
       SmkDisplaySetAspect(
           strcmp(option.value, "21_9") == 0
               ? kSmkAspect21x9
-              : kSmkAspect16x9);
+              : strcmp(option.value, "16_9") == 0 ? kSmkAspect16x9
+              : strcmp(option.value, "32_9") == 0 ? kSmkAspect32x9
+              : kSmkAspectFit);
     }
   }
 }
