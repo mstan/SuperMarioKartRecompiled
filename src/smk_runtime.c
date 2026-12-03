@@ -744,10 +744,6 @@ static void run_one_frame(void) {
   s_host_frames++;
 }
 
-void SmkBeginDrawing(uint8_t *pixels, size_t pitch) {
-  PpuBeginDrawing(g_ppu, pixels, pitch, 0);
-}
-
 void SmkConfigureWidescreen(int enabled, int extra_per_side) {
   if (extra_per_side < 0) extra_per_side = 0;
   if (extra_per_side > kPpuExtraLeftRight)
@@ -797,6 +793,7 @@ SmkRacePresentation SmkRacePresentationState(void) {
 }
 
 void SmkDrawPpuFrame(void) {
+  if (!PpuPixelsRequested()) return;
   SimpleHdma channels[8];
   bool active[8] = {false};
   SmkIrqPpuEvent assembled_events[4];
