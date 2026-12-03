@@ -1,16 +1,30 @@
 #include "mod_runtime.h"
 #include "recomp_launcher.h"
 #include "smk_display.h"
+#include "smk_runtime.h"
+#include "smk_viewport_plugin.h"
 
 #include <string.h>
 
+static SmkPipControls s_pip_controls;
+int SmkViewportPipHidden(void) { return s_pip_controls.hidden; }
+static uint16_t smk_pip_input(uint16_t input,const SnesModInputContext *ctx) {
+  if (!ctx) return input;
+  SmkRacePresentation race = SmkRacePresentationState();
+  int seat = race.driver_lower ? 1 : 0;
+  if (ctx->player != seat) return input;
+  uint32_t mapped = SmkPipMapInput(&s_pip_controls,&race,(uint32_t)input << (seat*12));
+  return (uint16_t)((mapped >> (seat*12)) & 0xfff);
+}
 static void smk_viewport_reset(void) {
+  s_pip_controls = (SmkPipControls){.x_down=1};
   SmkDisplaySetMode(kSmkViewportOriginal);
   SmkDisplaySetAspect(kSmkAspectNative);
   SmkDisplaySetSecondaryDetached(0);
 }
 
 static void smk_viewport_activate(void) {
+  (void)snes_mod_register_input_transform(smk_pip_input);
   const RecompLauncherCModProvider *provider =
       snes_mod_runtime_launcher_provider_c();
   if (!provider || !provider->feature_option_get)
@@ -42,7 +56,7 @@ static void smk_viewport_activate(void) {
 static void smk_widescreen_activate(void) {
   const RecompLauncherCModProvider *provider =
       snes_mod_runtime_launcher_provider_c();
-  SmkDisplaySetAspect(kSmkAspect16x9);
+  SmkDisplaySetAspect(kSmkAspectFit);
   if (!provider || !provider->feature_option_get)
     return;
 
@@ -57,7 +71,9 @@ static void smk_widescreen_activate(void) {
       SmkDisplaySetAspect(
           strcmp(option.value, "21_9") == 0
               ? kSmkAspect21x9
-              : kSmkAspect16x9);
+              : strcmp(option.value, "16_9") == 0 ? kSmkAspect16x9
+              : strcmp(option.value, "32_9") == 0 ? kSmkAspect32x9
+              : kSmkAspectFit);
     }
   }
 }
