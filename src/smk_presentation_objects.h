@@ -37,7 +37,7 @@ static uint8_t smk_graphics_read(void *context, uint32_t a) {
   SmkGraphicsTail *s = (SmkGraphicsTail *)context;
   if (smk_graphics_ram(a)) return s->ram[a & 0x1fff];
   if (cart_is_dsp1_window(g_snes->cart, (uint8_t)(a >> 16), (uint16_t)a)) {
-    if (cart_dsp1_register((uint16_t)a)) return 0x80;
+    if (cart_dsp1_register(g_snes->cart, (uint16_t)a)) return 0x80;
     if (s->written != 5 || s->read >= 2) { s->failed = 1; return 0; }
     return (uint8_t)(s->result >> (8 * s->read++));
   }
@@ -51,7 +51,7 @@ static void smk_graphics_write(void *context, uint32_t a, uint8_t value) {
   SmkGraphicsTail *s = (SmkGraphicsTail *)context;
   if (smk_graphics_ram(a)) { s->ram[a & 0x1fff] = value; return; }
   if (cart_is_dsp1_window(g_snes->cart, (uint8_t)(a >> 16), (uint16_t)a) &&
-      !cart_dsp1_register((uint16_t)a)) {
+      !cart_dsp1_register(g_snes->cart, (uint16_t)a)) {
     if (s->written == 5) { s->written = s->read = 0; }
     if ((!s->written && value != 0) || s->written >= 5) {
       s->failed = 1; return;
