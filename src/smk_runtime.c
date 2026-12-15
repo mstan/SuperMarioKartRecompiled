@@ -17,10 +17,10 @@
 #include <math.h>
 
 enum {
-  kMasterClocksPerFrame = 1364u * 262u,
   kMaximumSlicesPerFrame = 8192,
   kMaximumIrqEventsPerFrame = 8,
   kRaceHudLayer = 1,
+  kRaceHudTopEnd = 4,
   kRaceUpperHudBottom = 64,
   kRaceLowerHudTop = 112,
   kRaceLowerHudBottom = 176,
@@ -39,7 +39,6 @@ typedef struct SmkIrqPpuEvent {
 
 static bool s_initialized;
 static uint32_t s_resume_pc;
-static uint64_t s_next_frame_master;
 static unsigned s_host_frames;
 static int s_last_lle_result = 1;
 static uint8_t s_frame_hdmaen;
@@ -49,8 +48,6 @@ static uint16_t s_frame_oam_start[0x100];
 static uint8_t s_frame_high_oam_start[0x20];
 static SmkIrqPpuEvent s_irq_events[kMaximumIrqEventsPerFrame];
 static uint8_t s_irq_event_count;
-static SmkIrqPpuEvent s_race_irq_events[4];
-static uint8_t s_race_irq_valid;
 static bool s_widescreen_enabled;
 static uint8_t s_widescreen_extra;
 static uint32_t s_load_generation;
@@ -587,7 +584,6 @@ static bool raster_trace_enabled(void) {
 typedef struct SmkHostSnapshot {
   CpuState cpu;
   uint32_t resume_pc;
-  uint64_t next_frame_master;
   uint64_t main_cpu_cycles_estimate;
   uint64_t apu_pace_cycles_estimate;
   uint64_t apu_last_sync_cycles;
@@ -600,13 +596,11 @@ typedef struct SmkHostSnapshot {
   uint8_t frame_hdmaen;
   uint8_t memsel;
   uint8_t irq_event_count;
-  uint8_t race_irq_valid;
   DmaChannel frame_dma_channels[8];
   uint8_t frame_ppu_start[PPU_SAVESTATE_REGS_SIZE];
   uint16_t frame_oam_start[0x100];
   uint8_t frame_high_oam_start[0x20];
   SmkIrqPpuEvent irq_events[kMaximumIrqEventsPerFrame];
-  SmkIrqPpuEvent race_irq_events[4];
   /* Pointer-free, independent of the local viewport choice. Retain these
    * small display records so current-build rewind redraws the same picture. */
   SmkProjectedTile projected[2][kSmkExtraTiles];
@@ -648,14 +642,6 @@ static int run_irq(uint64_t deadline) {
     memcpy(event->high_oam, g_ppu->highOam, sizeof(event->high_oam));
     for (size_t i = 0; i < sizeof(event->changed); i++)
       event->changed[i] = (uint8_t)(before[i] != event->after[i]);
-    static const uint16_t race_lines[4] = {107, 114, 211, 219};
-    for (uint8_t i = 0; i < 4; i++) {
-      if (irq_line == race_lines[i]) {
-        s_race_irq_events[i] = *event;
-        s_race_irq_valid |= (uint8_t)(1u << i);
-        break;
-      }
-    }
   }
   return result;
 }
@@ -663,11 +649,12 @@ static int run_irq(uint64_t deadline) {
 static void run_one_frame(void) {
   smk_projected_register();
   smk_projected_begin();
+  /* ReadRegOpenBus synchronizes the beam to the CPU clock. A second
+   * synthetic tick on each HVBJOY poll moves the split-screen IRQs. */
+  const bool old_clocked = snes_set_cpu_read_clocked(g_snes, true);
   if (!s_initialized) {
     cpu_state_init(&g_cpu, g_ram);
     s_resume_pc = read_vector(0xfffcu);
-    s_next_frame_master =
-        g_cpu.master_cycles + (uint64_t)kMasterClocksPerFrame;
     s_host_frames = 0;
     s_last_lle_result = 1;
     s_initialized = true;
@@ -675,9 +662,12 @@ static void run_one_frame(void) {
             (unsigned)s_resume_pc);
   }
 
-  while (s_next_frame_master <= g_cpu.master_cycles)
-    s_next_frame_master += (uint64_t)kMasterClocksPerFrame;
-  uint64_t deadline = s_next_frame_master;
+  /* Start the following NMI at VBlank. Use the live beam so the short
+   * scanline on alternating fields cannot accumulate into raster drift. */
+  uint32_t until_blank = snes_master_clocks_until_line(g_snes, 225);
+  if (!until_blank)
+    until_blank = snes_master_clocks_until_line(g_snes, 224) + 1364u;
+  uint64_t deadline = g_snes->beamMasterLast + until_blank;
   s_irq_event_count = 0;
 
   if (s_host_frames > 0 && g_snes->nmiEnabled) {
@@ -693,11 +683,20 @@ static void run_one_frame(void) {
          sizeof(s_frame_high_oam_start));
 
   int slices = 0;
-  bool irq_serviced = false;
   while (s_last_lle_result && g_cpu.master_cycles < deadline &&
          slices < kMaximumSlicesPerFrame) {
     slices++;
-    interp_bridge_set_master_deadline(deadline);
+    /* Return from compiled blocks at the next comparator, before a long
+     * stretch of guest work can run past the next split-screen update. */
+    uint64_t stop = deadline;
+    uint32_t clocks = snes_master_clocks_until_irq(g_snes);
+    bool match = snes_irq_match_at_beam(g_snes);
+    if (clocks || match) {
+      uint64_t latch = g_snes->beamMasterLast +
+          (match ? 0u : clocks) + 1u;
+      if (latch > g_cpu.master_cycles && latch < stop) stop = latch;
+    }
+    interp_bridge_set_master_deadline(stop);
     s_last_lle_result =
         interp_bridge_run_until_quiescent(&g_cpu, s_resume_pc);
     interp_bridge_set_master_deadline(0);
@@ -705,28 +704,9 @@ static void run_one_frame(void) {
     snes_sync_master_clock(g_snes, g_cpu.master_cycles);
     if (g_snes->inIrq && !g_cpu._flag_I) {
       s_last_lle_result = run_irq(deadline);
-      irq_serviced = true;
-      continue;
-    }
-    if (!irq_serviced && (g_snes->hIrqEnabled || g_snes->vIrqEnabled) &&
-        !g_cpu._flag_I) {
-      g_snes->inIrq = true;
-      s_last_lle_result = run_irq(deadline);
-      irq_serviced = true;
       continue;
     }
     if (interp_bridge_lle_took_wai()) break;
-  }
-
-  /* Generated CPU cycle estimates are conservative enough that the host
-   * deadline can land just before an enabled H/V comparator. The deferred PPU
-   * renderer still needs that frame's scanline IRQ state (SMK installs its
-   * lower-screen Mode 7 camera there), so deliver the one pending comparator
-   * event if the live clock did not reach it naturally. */
-  if (s_last_lle_result && !irq_serviced &&
-      (g_snes->hIrqEnabled || g_snes->vIrqEnabled) && !g_cpu._flag_I) {
-    g_snes->inIrq = true;
-    s_last_lle_result = run_irq(deadline);
   }
 
   if (slices >= kMaximumSlicesPerFrame) {
@@ -740,7 +720,7 @@ static void run_one_frame(void) {
     g_cpu.master_cycles = deadline;
     snes_sync_master_clock(g_snes, deadline);
   }
-  s_next_frame_master += (uint64_t)kMasterClocksPerFrame;
+  snes_set_cpu_read_clocked(g_snes, old_clocked);
   s_host_frames++;
 }
 
@@ -796,15 +776,14 @@ void SmkDrawPpuFrame(void) {
   if (!PpuPixelsRequested()) return;
   SimpleHdma channels[8];
   bool active[8] = {false};
-  SmkIrqPpuEvent assembled_events[4];
+  /* One VBlank-to-VBlank interval supplies both views. Never mix sprite
+   * lists from adjacent fields to fill a missing split. */
   const SmkIrqPpuEvent *irq_events = s_irq_events;
   uint8_t irq_event_count = s_irq_event_count;
   uint8_t cpu_ppu_registers[PPU_SAVESTATE_REGS_SIZE];
   uint16_t cpu_oam[0x100];
   uint8_t cpu_high_oam[0x20];
   DmaChannel cpu_dma_channels[8];
-  uint8_t post_wrap_event = 0;
-  bool crossed_vblank = false;
 
   memcpy(cpu_ppu_registers, g_ppu, sizeof(cpu_ppu_registers));
   memcpy(cpu_oam, g_ppu->oam, sizeof(cpu_oam));
@@ -834,34 +813,25 @@ void SmkDrawPpuFrame(void) {
     }
     fputc('\n', stderr);
   }
-  bool have_line_107 = false;
-  bool have_line_114 = false;
-  for (uint8_t i = 0; i < irq_event_count; i++) {
-    have_line_107 |= irq_events[i].line == 107;
-    have_line_114 |= irq_events[i].line == 114;
-  }
-  if (s_frame_hdmaen == 0xfe && (!have_line_107 || !have_line_114) &&
-      s_race_irq_valid == 0x0f) {
-    static const uint8_t order[4] = {2, 3, 0, 1};
-    for (uint8_t i = 0; i < 4; i++)
-      assembled_events[i] = s_race_irq_events[order[i]];
-    assembled_events[3].changed[offsetof(Ppu, inidisp)] = 1;
-    irq_events = assembled_events;
-    irq_event_count = 4;
-  }
   memcpy(g_ppu, s_frame_ppu_start, sizeof(s_frame_ppu_start));
   memcpy(g_ppu->oam, s_frame_oam_start, sizeof(s_frame_oam_start));
   memcpy(g_ppu->highOam, s_frame_high_oam_start,
          sizeof(s_frame_high_oam_start));
   memcpy(g_dma->channel, s_frame_dma_channels,
          sizeof(s_frame_dma_channels));
+  const bool wide_race = s_widescreen_enabled && SmkGameplayActive();
+  /* BG3 carries trees and hills in the race, not a fixed-width HUD. */
+  PpuSetWidescreenBg3Widen(g_ppu, wide_race ? 1 : 0);
   if (s_widescreen_enabled) {
-    if (SmkGameplayActive()) {
+    if (wide_race) {
       PpuSetExtraSpace(g_ppu, s_widescreen_extra);
+      /* The first three scanlines form a solid BG2 strip. Extend only
+       * that strip, leaving the graphics below it at native scale. */
+      PpuSetWidescreenLayerStretchBand(g_ppu, kRaceHudLayer, 1, kRaceHudTopEnd);
       /* BG2 contains the item boxes and timers. The upper timer has room to
        * move right; the lower timer stays clear of player two's rank column. */
       PpuSetWidescreenLayerAnchorBand(
-          g_ppu, kRaceHudLayer, 0, kRaceUpperHudBottom,
+          g_ppu, kRaceHudLayer, kRaceHudTopEnd, kRaceUpperHudBottom,
           kRaceItemBoxRight, kRaceTimerLeft);
       PpuSetWidescreenLayerAnchorBandSlot(
           g_ppu, 1, kRaceHudLayer, kRaceLowerHudTop, kRaceLowerHudBottom,
@@ -871,19 +841,6 @@ void SmkDrawPpuFrame(void) {
     }
   } else {
     PpuSetExtraSpace(g_ppu, 0);
-  }
-  /* The CPU interval begins late in the frame and wraps through VBlank.
-   * SMK's final pre-wrap IRQ uploads the race OAM used from scanline zero. */
-  for (uint8_t i = 1; i < irq_event_count; i++) {
-    if (irq_events[i].line < irq_events[i - 1].line) {
-      post_wrap_event = i;
-      crossed_vblank = true;
-      memcpy(g_ppu->oam, irq_events[i - 1].oam,
-             sizeof(irq_events[i - 1].oam));
-      memcpy(g_ppu->highOam, irq_events[i - 1].high_oam,
-             sizeof(irq_events[i - 1].high_oam));
-      break;
-    }
   }
   dma_startDma(g_dma, s_frame_hdmaen, true);
   pip_picture_begin();
@@ -906,19 +863,11 @@ void SmkDrawPpuFrame(void) {
         replay_line++;
       if (replay_line == line) {
         uint8_t *registers = (uint8_t *)g_ppu;
-        if (crossed_vblank && event_index == post_wrap_event) {
-          /* Rebase the first visible IRQ against the post-NMI frame state,
-           * rather than the pre-wrap IRQ that preceded it in CPU time. */
-          memcpy(registers, event->after, sizeof(event->after));
-        } else {
-          for (size_t i = 0; i < sizeof(event->changed); i++) {
-            if (event->changed[i]) registers[i] = event->after[i];
-          }
+        for (size_t i = 0; i < sizeof(event->changed); i++) {
+          if (event->changed[i]) registers[i] = event->after[i];
         }
-        if (!crossed_vblank || event_index >= post_wrap_event) {
-          memcpy(g_ppu->oam, event->oam, sizeof(event->oam));
-          memcpy(g_ppu->highOam, event->high_oam, sizeof(event->high_oam));
-        }
+        memcpy(g_ppu->oam, event->oam, sizeof(event->oam));
+        memcpy(g_ppu->highOam, event->high_oam, sizeof(event->high_oam));
       }
     }
     ppu_runLine(g_ppu, line);
@@ -941,7 +890,6 @@ static void save_extra(SaveLoadInfo *sli) {
   snapshot.cpu = g_cpu;
   snapshot.cpu.ram = NULL;
   snapshot.resume_pc = s_resume_pc;
-  snapshot.next_frame_master = s_next_frame_master;
   snapshot.main_cpu_cycles_estimate = g_main_cpu_cycles_estimate;
   snapshot.apu_pace_cycles_estimate = g_apu_pace_cycles_estimate;
   snapshot.apu_last_sync_cycles = g_apu_last_sync_cycles;
@@ -954,7 +902,6 @@ static void save_extra(SaveLoadInfo *sli) {
   snapshot.frame_hdmaen = s_frame_hdmaen;
   snapshot.memsel = g_memsel;
   snapshot.irq_event_count = s_irq_event_count;
-  snapshot.race_irq_valid = s_race_irq_valid;
   memcpy(snapshot.frame_dma_channels, s_frame_dma_channels,
          sizeof(snapshot.frame_dma_channels));
   memcpy(snapshot.frame_ppu_start, s_frame_ppu_start,
@@ -964,8 +911,6 @@ static void save_extra(SaveLoadInfo *sli) {
   memcpy(snapshot.frame_high_oam_start, s_frame_high_oam_start,
          sizeof(snapshot.frame_high_oam_start));
   memcpy(snapshot.irq_events, s_irq_events, sizeof(snapshot.irq_events));
-  memcpy(snapshot.race_irq_events, s_race_irq_events,
-         sizeof(snapshot.race_irq_events));
   memcpy(snapshot.projected, s_projected, sizeof(snapshot.projected));
   snapshot.projected_count[0] = (uint16_t)s_projected_count[0];
   snapshot.projected_count[1] = (uint16_t)s_projected_count[1];
@@ -979,7 +924,6 @@ static void load_extra(SaveLoadInfo *sli, uint32_t version) {
   g_cpu = snapshot.cpu;
   g_cpu.ram = g_ram;
   s_resume_pc = snapshot.resume_pc & 0xffffffu;
-  s_next_frame_master = snapshot.next_frame_master;
   g_main_cpu_cycles_estimate = snapshot.main_cpu_cycles_estimate;
   g_apu_pace_cycles_estimate = snapshot.apu_pace_cycles_estimate;
   g_apu_last_sync_cycles = snapshot.apu_last_sync_cycles;
@@ -995,7 +939,6 @@ static void load_extra(SaveLoadInfo *sli, uint32_t version) {
       snapshot.irq_event_count <= kMaximumIrqEventsPerFrame
           ? snapshot.irq_event_count
           : kMaximumIrqEventsPerFrame;
-  s_race_irq_valid = snapshot.race_irq_valid & 0x0f;
   memcpy(s_frame_dma_channels, snapshot.frame_dma_channels,
          sizeof(s_frame_dma_channels));
   memcpy(s_frame_ppu_start, snapshot.frame_ppu_start,
@@ -1005,8 +948,6 @@ static void load_extra(SaveLoadInfo *sli, uint32_t version) {
   memcpy(s_frame_high_oam_start, snapshot.frame_high_oam_start,
          sizeof(s_frame_high_oam_start));
   memcpy(s_irq_events, snapshot.irq_events, sizeof(s_irq_events));
-  memcpy(s_race_irq_events, snapshot.race_irq_events,
-         sizeof(s_race_irq_events));
   memcpy(s_projected, snapshot.projected, sizeof(s_projected));
   for (int i = 0; i < 2; ++i) {
     s_projected_count[i] = snapshot.projected_count[i] <= kSmkExtraTiles
@@ -1039,20 +980,20 @@ static void session_reset(void) {
   if (s_pip) s_pip->ready = 0;
   s_initialized = false;
   s_resume_pc = 0;
-  s_next_frame_master = 0;
   s_host_frames = 0;
   s_last_lle_result = 1;
   s_frame_hdmaen = 0;
   s_irq_event_count = 0;
-  s_race_irq_valid = 0;
   memset(s_frame_dma_channels, 0, sizeof(s_frame_dma_channels));
-  memset(s_race_irq_events, 0, sizeof(s_race_irq_events));
 }
 
 static const RtlGameInfo kSmkGameInfo = {
     .title = "super_mario_kart",
     .initialize = NULL,
     .run_frame = run_one_frame,
+    /* Absolute field deadlines already account for elapsed time. Padding a
+     * short catch-up field would discard the next field's CPU budget. */
+    .owns_master_clock = true,
     .draw_ppu_frame = SmkDrawPpuFrame,
     .save_name_prefix = "smk",
     .state_save_extra = save_extra,

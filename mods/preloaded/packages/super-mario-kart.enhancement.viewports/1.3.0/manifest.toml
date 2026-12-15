@@ -26,7 +26,7 @@ label = "Layout"
 description = "Picture in picture fills the main view, places the map at the top-left, and uses a smaller HUD. Press SNES X to cycle Map, Rear view, and Off. Two-player races keep both views."
 group = "Display"
 type = "choice"
-default = "auto"
+default = "pip"
 
 [[option.choice]]
 value = "auto"
