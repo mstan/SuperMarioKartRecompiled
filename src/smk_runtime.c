@@ -20,6 +20,7 @@ enum {
   kMaximumSlicesPerFrame = 8192,
   kMaximumIrqEventsPerFrame = 8,
   kRaceHudLayer = 1,
+  kRaceHudTopEnd = 4,
   kRaceUpperHudBottom = 64,
   kRaceLowerHudTop = 112,
   kRaceLowerHudBottom = 176,
@@ -818,13 +819,19 @@ void SmkDrawPpuFrame(void) {
          sizeof(s_frame_high_oam_start));
   memcpy(g_dma->channel, s_frame_dma_channels,
          sizeof(s_frame_dma_channels));
+  const bool wide_race = s_widescreen_enabled && SmkGameplayActive();
+  /* BG3 carries trees and hills in the race, not a fixed-width HUD. */
+  PpuSetWidescreenBg3Widen(g_ppu, wide_race ? 1 : 0);
   if (s_widescreen_enabled) {
-    if (SmkGameplayActive()) {
+    if (wide_race) {
       PpuSetExtraSpace(g_ppu, s_widescreen_extra);
+      /* The first three scanlines form a solid BG2 strip. Extend only
+       * that strip, leaving the graphics below it at native scale. */
+      PpuSetWidescreenLayerStretchBand(g_ppu, kRaceHudLayer, 1, kRaceHudTopEnd);
       /* BG2 contains the item boxes and timers. The upper timer has room to
        * move right; the lower timer stays clear of player two's rank column. */
       PpuSetWidescreenLayerAnchorBand(
-          g_ppu, kRaceHudLayer, 0, kRaceUpperHudBottom,
+          g_ppu, kRaceHudLayer, kRaceHudTopEnd, kRaceUpperHudBottom,
           kRaceItemBoxRight, kRaceTimerLeft);
       PpuSetWidescreenLayerAnchorBandSlot(
           g_ppu, 1, kRaceHudLayer, kRaceLowerHudTop, kRaceLowerHudBottom,
