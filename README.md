@@ -7,21 +7,19 @@
 >
 > Build from source or [join RAID](https://discord.gg/Ad9BwSzctP) to request a playtest build.
 
-Race with the track filling your window. Keep a small map in the corner, check behind your kart or give a second driver their own window.
+Single-player races start in widescreen with the map in the upper left. Press **SNES X** to check behind your kart, hide the inset or bring the map back.
 
-| Starting grid | Widescreen race |
-|:---:|:---:|
-| ![Starting grid](docs/screenshots/starting-grid.png) | ![Widescreen race](docs/screenshots/race.png) |
+![Widescreen race with the map in the upper left](docs/screenshots/race.png)
 
-| Automatic dual view | Original stacked view |
+| Rear view | Inset off |
 |:---:|:---:|
-| ![Automatic dual view](docs/screenshots/dual.png) | ![Original stacked view](docs/screenshots/stacked.png) |
+| ![Rear camera in the corner](docs/screenshots/rear-view.png) | ![Full race view without an inset](docs/screenshots/driver.png) |
 
 ## Features
 
 | Available | Feature | What it adds |
 |:---:|---|---|
-| ☑ | **Picture in picture** | Cycle through map, rear view and a clear track view. |
+| ☑ | **Picture in picture** | The map starts on. Use the same button to cycle through all three views. |
 | ☑ | **Local two-player** | Keep both drivers together or detach the second view into another window. |
 | ☑ | **Widescreen** | Fit the track to your screen or choose 16:9, 21:9 or 32:9. |
 
