@@ -1,44 +1,73 @@
-# Super Mario Kart
+# Super Mario Kart Recompiled
 
-Existing widescreen, split views, picture-in-picture, race controls and the detachable second-player view remain title policy. The engine owns both windows and input routing.
+> [!WARNING]
+> **Early preview — playtesters wanted**
+>
+> This game boots and appears to run well, but hasn’t been fully tested from start to finish.
+>
+> Build from source or [join RAID](https://discord.gg/Ad9BwSzctP) to request a playtest build.
 
-Clone recursively and use the engine build entry with the original ROM:
+Single-player races start in widescreen with the map in the upper left. Press **SNES X** to check behind your kart, hide the inset or bring the map back.
+
+![Widescreen race with the map in the upper left](docs/screenshots/race.png)
+
+| Rear view | Inset off |
+|:---:|:---:|
+| ![Rear camera in the corner](docs/screenshots/rear-view.png) | ![Full race view without an inset](docs/screenshots/driver.png) |
+
+## Features
+
+| Available | Feature | What it adds |
+|:---:|---|---|
+| ☑ | **Picture in picture** | The map starts on. Use the same button to cycle through all three views. |
+| ☑ | **Local two-player** | Keep both drivers together or detach the second view into another window. |
+| ☑ | **Widescreen** | Fit the track to your screen or choose 16:9, 21:9 or 32:9. |
+
+## Getting started
+
+Build from source with your own game image. Use Git, Python 3.11 or later, CMake, Ninja and MinGW-w64 GCC/G++ on Windows. Install Rust with Cargo. Keep the checkout, build and cache on a non-system drive.
+
+Clone with submodules, then replace the example paths with your own.
 
 ```sh
-python snesrecomp/tools/build_game.py --title . --rom /path/to/original.sfc \
-  --build-dir /work/build/game --cache /work/cache/snesrecomp
+git clone --recurse-submodules https://github.com/mstan/SuperMarioKartRecompiled.git
+cd SuperMarioKartRecompiled
+python snesrecomp/tools/build_game.py --title . --rom "../smk.sfc" --build-dir ../build-smk --cache ../snes-cache --profile release
 ```
 
-Windows uses MinGW, CMake and Ninja. Quick is the development profile; the
-engine packager selects the release profile and checks the resulting archive:
+Open the built application, choose the same cartridge image in the launcher and select **Play**.
 
-```sh
-python snesrecomp/tools/package_game.py --title . --rom /path/to/original.sfc \
-  --build-dir /work/build/game-release --cache /work/cache/snesrecomp \
-  --stage /work/stage/game --output /work/releases/game.zip
-```
+### Which ROM?
 
-On Linux use a `.tar.gz` output. See
-[the shared build documentation](snesrecomp/docs/TITLE_BUILD.md).
-The launcher asks for the original game image. Generated C stays in the build
-tree, and the original file is opened read-only. Player builds retain the
-counted interpreter fallback. Engine and UI pins identify the shared build,
-launcher and packager; there are no private release wrappers.
+US Super Mario Kart (`.sfc`). Check the expected SHA-256 in [rom_identity.txt](rom_identity.txt).
+
+## Controls
+
+Set keyboard or controller bindings for each driver in the launcher. Steer with the D-pad, hold **B** to accelerate, press **A** to use an item and **L** or **R** to hop. In picture-in-picture mode, press **SNES X** to switch between the map, rear view and no inset.
+
+## Reporting problems
+
+[Open an issue](https://github.com/mstan/SuperMarioKartRecompiled/issues) with the commit you built, operating system, active mods and steps to reproduce the problem. Include where you were in the game, what you expected and what happened. Please leave game images and firmware out of attachments.
+
+<details>
+<summary>Build details and references</summary>
+
+The [title configuration](title.json) targets **SuperMarioKartSNESRecomp**. See the [pinned build guide](https://github.com/mstan/snesrecomp/blob/8a77d899de1240e008fc7bc53a9e0bfbf98b727b/docs/TITLE_BUILD.md) for cache and packaging options.
+
+</details>
 
 ## License
 
-For this project's code covered by the [PolyForm Noncommercial License](LICENSE),
-[PERMISSIONS.md](PERMISSIONS.md) grants standing permission for voluntary
-donations, sponsorships, and advertising revenue, including support for broader
-development initiatives. Payment must not buy access to the software, games
-built with it, or their updates, features, or game content, including early access.
+The [PolyForm Noncommercial License](LICENSE) covers this project’s code. [Additional permissions](PERMISSIONS.md) allow voluntary donations, sponsorships and advertising. Payment must never buy access to the software, games, updates, features, content or early access.
 
-Matthew Stanley has authority from the relevant copyright holders to grant
-these permissions for the project's PolyForm-covered code. Third-party
-components and code explicitly licensed under other terms retain those terms.
+Third-party components retain their own licenses. Game images and game data belong to their respective rights holders and are excluded from the source distribution.
 
-PolyForm Noncommercial 1.0.0. See `LICENSE`. Code in this repo is original;
-vendored dependencies under `third_party/` retain their own licenses.
+---
 
-The game ROM and any data extracted from it are **not** in this repo and are
-not licensed for redistribution.
+<p align="center">
+  <sub><b>R.A.I.D. — Retro AI Development</b> · a Discord for AI-assisted retro reverse-engineering, decomp &amp; recomp</sub>
+</p>
+
+<p align="center">
+  <a href="https://discord.gg/Ad9BwSzctP"><img src=".github/raid-discord.png" alt="Join the Retro AI Development (R.A.I.D.) Discord" width="200"></a>
+</p>
