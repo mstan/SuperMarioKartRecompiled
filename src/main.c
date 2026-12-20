@@ -103,6 +103,8 @@ int main(int argc,char **argv) {
       .game_info=SmkGameInfo(),.num_players=2,.debug_port=4384,
       .sram_path="saves/smk.srm",.state_menu_hotkeys=1,.rewind_settings=1,.in_game_launcher=1,
       .shader_supported=1,.widescreen_supported=1,.native_widescreen=1,
+      /* Seed Auto with a wide window before Fit follows the drawable. */
+      .frame_width=kSmk16x9Width,
       .prepare_frame=prepare_frame,.after_run_frame=after_frame,.present_frame=present,
       .compute_viewport=viewport,.secondary_view=secondary,
   };

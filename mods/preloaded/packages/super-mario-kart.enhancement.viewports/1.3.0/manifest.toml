@@ -29,10 +29,6 @@ type = "choice"
 default = "pip"
 
 [[option.choice]]
-value = "auto"
-label = "Automatic dual"
-
-[[option.choice]]
 value = "pip"
 label = "Picture in picture (X: Map / Rear view / Off)"
 
@@ -48,7 +44,7 @@ label = "Original stacked 4:3"
 feature = "viewports"
 id = "secondary"
 label = "Secondary surface"
-description = "Attach the secondary surface beside the driver or place it in a movable window."
+description = "In two-player races, keep the second driver alongside the first or use a separate window."
 group = "Display"
 type = "choice"
 default = "attached"

@@ -4,7 +4,6 @@
 
 typedef enum SmkViewportMode {
   kSmkViewportOriginal = 0,
-  kSmkViewportAutoDual,
   kSmkViewportDriver,
   kSmkViewportPip,
   kSmkViewportModeCount,
