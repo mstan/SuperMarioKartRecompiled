@@ -21,10 +21,10 @@ static void test_dual_geometry(void) {
   assert(views[0].destination.y == 120);
 }
 
-static void test_auto_geometry(void) {
+static void test_dual_menu_geometry(void) {
   SmkDisplayView views[2];
   assert(SmkDisplayBuildViews(
-             kSmkViewportAutoDual, 0, kSmkAspectNative,
+             kSmkViewportDual, 0, kSmkAspectNative,
              800, 600, views) == 1);
   assert(views[0].source.h == 224);
   for (int lower = 0; lower < 2; lower++) {
@@ -35,7 +35,7 @@ static void test_auto_geometry(void) {
     assert(views[0].destination.w == 768 && views[0].destination.h == 576);
   }
   assert(SmkDisplayBuildViews(
-             kSmkViewportAutoDual, 1, kSmkAspectNative,
+             kSmkViewportDual, 1, kSmkAspectNative,
              800, 600, views) == 2);
   assert(views[0].destination.y == 225);
   assert(views[0].destination.h == 150);
@@ -57,7 +57,7 @@ static void test_single_half_geometry(void) {
 static void test_return_to_menu(void) {
   SmkDisplayView views[2];
   const SmkViewportMode modes[] = {
-      kSmkViewportAutoDual, kSmkViewportDriver};
+      kSmkViewportPip, kSmkViewportDriver};
   for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
     SmkDisplaySetMode(modes[i]);
     assert(SmkDisplayEffectiveMode(0) == kSmkViewportOriginal);
@@ -65,8 +65,7 @@ static void test_return_to_menu(void) {
                                1536, 432, views) == 1);
     assert(views[0].source.x == 43 && views[0].source.w == 256);
     assert(views[0].source.y == 0 && views[0].source.h == 224);
-    assert(SmkDisplayEffectiveMode(1) ==
-           (modes[i] == kSmkViewportAutoDual ? kSmkViewportDual : modes[i]));
+    assert(SmkDisplayEffectiveMode(1) == modes[i]);
   }
   assert(SmkDisplayBuildViews(kSmkViewportDual, 0, kSmkAspect16x9,
                              1536, 432, views) == 1);
@@ -77,7 +76,7 @@ static void test_return_to_menu(void) {
 static void test_widescreen_geometry(void) {
   SmkDisplayView views[2];
   assert(SmkDisplayBuildViews(
-             kSmkViewportAutoDual, 1, kSmkAspect16x9,
+             kSmkViewportDual, 1, kSmkAspect16x9,
              1536, 432, views) == 2);
   assert(views[0].source.x == 0 && views[0].source.w == 342);
   assert(views[1].source.x == 0 && views[1].source.w == 342);
@@ -87,7 +86,7 @@ static void test_widescreen_geometry(void) {
   assert(views[1].destination.x == 768);
 
   assert(SmkDisplayBuildViews(
-             kSmkViewportAutoDual, 0, kSmkAspect16x9,
+             kSmkViewportDual, 0, kSmkAspect16x9,
              768, 576, views) == 1);
   assert(views[0].source.x == 43 && views[0].source.w == 256);
   assert(views[0].source.h == 224);
@@ -96,7 +95,7 @@ static void test_widescreen_geometry(void) {
 static void test_ultrawide_geometry(void) {
   SmkDisplayView views[2];
   assert(SmkDisplayBuildViews(
-             kSmkViewportAutoDual, 1, kSmkAspect21x9,
+             kSmkViewportDual, 1, kSmkAspect21x9,
              1792, 384, views) == 2);
   assert(views[0].source.x == 0 && views[0].source.w == 448);
   assert(views[1].source.x == 0 && views[1].source.w == 448);
@@ -116,7 +115,7 @@ static void test_ultrawide_geometry(void) {
   assert(views[0].source.y == 112 && views[0].source.w == 448);
 
   assert(SmkDisplayBuildViews(
-             kSmkViewportAutoDual, 0, kSmkAspect21x9,
+             kSmkViewportDual, 0, kSmkAspect21x9,
              768, 576, views) == 1);
   assert(views[0].source.x == 96 && views[0].source.w == 256);
 }
@@ -231,7 +230,7 @@ static void test_pip_input(void) {
 
 int main(void) {
   test_dual_geometry();
-  test_auto_geometry();
+  test_dual_menu_geometry();
   test_single_half_geometry();
   test_widescreen_geometry();
   test_ultrawide_geometry();

@@ -30,8 +30,6 @@ SmkViewportMode SmkDisplayGetMode(void) {
 SmkViewportMode SmkDisplayEffectiveMode(int race_active) {
   if (!race_active)
     return kSmkViewportOriginal;
-  if (g_mode == kSmkViewportAutoDual)
-    return kSmkViewportDual;
   return g_mode;
 }
 
@@ -72,7 +70,6 @@ int SmkDisplaySecondaryDetached(void) {
 const char *SmkDisplayModeName(SmkViewportMode mode) {
   switch (mode) {
     case kSmkViewportOriginal: return "Original";
-    case kSmkViewportAutoDual: return "Automatic dual";
     case kSmkViewportDriver: return "Driver";
     case kSmkViewportDual: return "Dual";
     case kSmkViewportPip: return "Picture in picture";
@@ -182,7 +179,7 @@ int SmkDisplayBuildViews(SmkViewportMode mode, int gameplay_active,
 
   SmkViewportMode effective =
       !gameplay_active ? kSmkViewportOriginal
-                      : (mode == kSmkViewportAutoDual ? kSmkViewportDual : mode);
+                      : mode;
   int wide_gameplay = aspect != kSmkAspectNative && gameplay_active;
   int frame_width = width_for_aspect(aspect);
   int source_width = wide_gameplay ? frame_width : kSmkNativeWidth;

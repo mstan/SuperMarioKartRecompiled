@@ -24,6 +24,8 @@ static void smk_viewport_reset(void) {
 }
 
 static void smk_viewport_activate(void) {
+  /* Use the same layout as the launcher when no option is available. */
+  SmkDisplaySetMode(kSmkViewportPip);
   (void)snes_mod_register_input_transform(smk_pip_input);
   const RecompLauncherCModProvider *provider =
       snes_mod_runtime_launcher_provider_c();
@@ -38,14 +40,13 @@ static void smk_viewport_activate(void) {
             "viewports", i, &option))
       break;
     if (strcmp(option.id, "layout") == 0) {
-      if (strcmp(option.value, "auto") == 0)
-        SmkDisplaySetMode(kSmkViewportAutoDual);
-      else if (strcmp(option.value, "driver") == 0)
+      /* Retired "auto" selections follow the new single-player default. */
+      if (strcmp(option.value, "driver") == 0)
         SmkDisplaySetMode(kSmkViewportDriver);
-      else if (strcmp(option.value, "pip") == 0)
-        SmkDisplaySetMode(kSmkViewportPip);
-      else
+      else if (strcmp(option.value, "original") == 0)
         SmkDisplaySetMode(kSmkViewportOriginal);
+      else
+        SmkDisplaySetMode(kSmkViewportPip);
     } else if (strcmp(option.id, "secondary") == 0) {
       SmkDisplaySetSecondaryDetached(
           strcmp(option.value, "detached") == 0);
