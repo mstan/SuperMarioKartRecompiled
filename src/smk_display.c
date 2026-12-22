@@ -85,6 +85,18 @@ SmkViewportMode SmkDisplayRaceMode(const SmkRacePresentation *race) {
   return mode;
 }
 
+unsigned SmkDisplayFinisherRows(const uint16_t oam[256],
+                                const uint8_t high_oam[32]) {
+  unsigned rows = 0;
+  for (int slot = 0; slot < 8; ++slot) {
+    int y = oam[slot * 2] >> 8;
+    int x = oam[slot * 2] & 255;
+    if ((high_oam[slot / 4] >> ((slot & 3) * 2)) & 1) x -= 256;
+    if (y != 0xe0 && x > -16) rows |= 1u << (slot / 2);
+  }
+  return rows;
+}
+
 uint32_t SmkPipMapInput(SmkPipControls *c,
                         const SmkRacePresentation *race, uint32_t input) {
   const uint32_t x = 0x0200u << (race->driver_lower ? 12 : 0);

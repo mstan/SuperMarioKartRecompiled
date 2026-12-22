@@ -111,7 +111,7 @@ static void pip_picture_begin(void) {
   PpuSetOverlayCapture(&p->ppu, kPpuOverlaySource_Obj, -kSmkNativeColumn, 0,
                        kSmkMaximumWidth, kSmkFrameHeight,
                        kPpuOverlayFlag_RemoveFromGame);
-  /* Race OAM 0..7 holds standings, 8..15 is Lakitu/the start cloud,
+  /* Race OAM 0..7 holds the finishers list, 8..15 is Lakitu/the start cloud,
    * 16..23 holds counters, 24..27 carries transient race/menu text, and
    * 124..127 is the cursor reserve. The detached raster swaps the Lakitu and
    * counter groups so the shared contiguous overlay captures all persistent
@@ -215,12 +215,13 @@ static void pip_picture_line(int line) {
     if (p->object_hide[field][slot / 8] & (1u << (slot & 7)))
       p->ppu.oam[slot * 2] = (p->ppu.oam[slot * 2] & 255) | 0xe000;
   PpuSetExtraObjects(&p->ppu, p->objects[field], p->object_count[field]);
+  const unsigned finishers =
+      SmkDisplayFinisherRows(p->ppu.oam, p->ppu.highOam);
   for (int slot = 0; slot < 8; ++slot) {
-    unsigned position = p->ppu.oam[slot * 2];
-    if ((position >> 8) != 0xe0) {
-      /* These semantic HUD pairs are intentionally rehosted even when the
-       * native layout parks them outside X. Fixed authored pair/row spacing
-       * prevents hidden9-bit coordinates contaminating the private Y byte. */
+    if (!(finishers & (1u << (slot / 2)))) {
+      p->ppu.oam[slot * 2] = 0xe000;
+    } else {
+      /* Move the row below the timer at fixed pair/row spacing. */
       p->ppu.oam[slot * 2] = (slot & 1 ? 224 : 240) |
           (field * 112 + 32 + (slot / 2) * 17) << 8;
       p->ppu.highOam[slot / 4] &= ~(1u << ((slot & 3) * 2));

@@ -228,6 +228,32 @@ static void test_pip_input(void) {
   SmkDisplaySetMode(kSmkViewportOriginal);
 }
 
+/* OAM values recorded from a 50cc Mushroom Cup race. */
+static void test_finisher_rows(void) {
+  uint16_t oam[256] = {0};
+  uint8_t high[32] = {0};
+  for (int row = 0; row < 4; ++row) {
+    unsigned y = 39 + row * 17;
+    oam[row * 4] = (uint16_t)(y << 8 | (272 & 255));
+    oam[row * 4 + 1] = 0xe080;
+    oam[row * 4 + 2] = (uint16_t)(y << 8 | (264 & 255));
+  }
+  high[0] = high[1] = 0xff;
+  assert(SmkDisplayFinisherRows(oam, high) == 0);
+  /* The first driver has finished: its pair is on screen. */
+  oam[0] = 39 << 8 | 16;
+  oam[2] = 39 << 8 | 8;
+  high[0] = 0xfa;
+  assert(SmkDisplayFinisherRows(oam, high) == 1);
+  /* All four; only the ninth X bit tells them from parked rows. */
+  high[0] = high[1] = 0xaa;
+  assert(SmkDisplayFinisherRows(oam, high) == 15);
+  /* A row parked below the picture is hidden whatever its X says. */
+  oam[0] = 0xe010;
+  oam[2] = 0xe008;
+  assert(SmkDisplayFinisherRows(oam, high) == 14);
+}
+
 int main(void) {
   test_dual_geometry();
   test_dual_menu_geometry();
@@ -238,5 +264,6 @@ int main(void) {
   test_return_to_menu();
   test_pip_geometry();
   test_pip_input();
+  test_finisher_rows();
   return 0;
 }
