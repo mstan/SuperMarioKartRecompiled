@@ -101,7 +101,7 @@ int main(int argc,char **argv) {
       .expected_crc32_hex=SNESRECOMP_ROM_EXPECTED_CRC32,
       .game_id="super-mario-kart-us",.build_version=SNESRECOMP_BUILD_VERSION,
       .game_info=SmkGameInfo(),.num_players=2,.debug_port=4384,
-      .sram_path="saves/smk.srm",.state_menu_hotkeys=1,.rewind_settings=1,.in_game_launcher=1,
+      .sram_path="saves/smk.srm",.rewind_settings=1,.in_game_launcher=1,
       .shader_supported=1,.widescreen_supported=1,.native_widescreen=1,
       /* Seed Auto with a wide window before Fit follows the drawable. */
       .frame_width=kSmk16x9Width,
