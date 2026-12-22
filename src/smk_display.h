@@ -62,6 +62,12 @@ typedef struct SmkPipControls {
   int driver_lower;
 } SmkPipControls;
 
+/* Rows (bits 0..3) of the race finishers list the game itself shows in this
+ * field. OAM slots 0..7 are four face/number pairs; until a driver finishes,
+ * a row waits right of the 256-pixel picture with a filler face tile. */
+unsigned SmkDisplayFinisherRows(const uint16_t oam[256],
+                                const uint8_t high_oam[32]);
+
 uint32_t SmkPipMapInput(SmkPipControls *controls,
                         const SmkRacePresentation *race, uint32_t input);
 SmkViewportMode SmkDisplayRaceMode(const SmkRacePresentation *race);
