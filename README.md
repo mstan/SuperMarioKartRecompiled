@@ -52,7 +52,7 @@ Set keyboard or controller bindings for each driver in the launcher. Steer with 
 <details>
 <summary>Build details and references</summary>
 
-The [title configuration](title.json) targets **SuperMarioKartSNESRecomp**. See the [pinned build guide](https://github.com/mstan/snesrecomp/blob/8a77d899de1240e008fc7bc53a9e0bfbf98b727b/docs/TITLE_BUILD.md) for cache and packaging options.
+The [title configuration](title.json) targets **SuperMarioKartSNESRecomp**. See the [pinned build guide](https://github.com/mstan/snesrecomp/blob/b9cef4aff79d4f7e84f7430cc53d1227def4ce45/docs/TITLE_BUILD.md) for cache and packaging options.
 
 </details>
 
