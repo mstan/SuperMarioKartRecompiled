@@ -82,6 +82,58 @@ typedef struct SmkPipPicture {
 } SmkPipPicture;
 static SmkPipPicture *s_pip;
 
+/* SMK draws the large place number with two HDMA colour windows that add a
+ * fixed colour, not with sprites. True when this line has a part of it. */
+static bool rank_line(int line) {
+  return line >= 1 && line <= kSmkFrameHeight &&
+      GET_WINDOW_FLAGS(g_ppu, 5) == 0x0a &&
+      !(g_ppu->wbgobjlog & (3u << 10)) &&
+      g_ppu->cgwsel == 0x10 && (g_ppu->cgadsub & 1) &&
+      !(g_ppu->cgadsub & 0xc0) &&
+      SmkDisplayRankRow((line - 1) % kSmkViewportHeight,
+                        g_ppu->window1left, g_ppu->window1right,
+                        g_ppu->window2left, g_ppu->window2right);
+}
+
+static bool rank_pixel(int x) {
+  return (x >= g_ppu->window1left && x <= g_ppu->window1right) ||
+         (x >= g_ppu->window2left && x <= g_ppu->window2right);
+}
+
+/* The windows end at native column 255. Draw the line without them, then add
+ * the place number's colour to the same layers at the wide picture's edge. */
+static void draw_line_with_rank_right(int line) {
+  const uint8_t math = g_ppu->cgadsub;
+  g_ppu->cgadsub = 0;
+  ppu_runLine(g_ppu, line);
+  g_ppu->cgadsub = math;
+  if (PPU_forcedBlank(g_ppu)) return;
+  const int shift = g_ppu->extraRightCur;
+  uint32_t *row = (uint32_t *)&g_ppu->renderBuffer[(line - 1) * g_ppu->renderPitch];
+  const uint8_t *level = g_ppu->brightnessMult;
+  for (int x = kSmkRankLeft; x < kSmkNativeWidth; ++x) {
+    if (!rank_pixel(x)) continue;
+    const uint16_t pixel =
+        g_ppu->bgBuffers[0].data[x + shift + kPpuLineBorder];
+    if (!(math & (1u << ((pixel >> 8) & 15)))) continue;
+    const uint16_t color = g_ppu->cgram[pixel & 255];
+    row[x + shift + g_ppu->extraFrameLeft] =
+        (uint32_t)level[(color & 31) + PPU_fixedColorR(g_ppu)] << 16 |
+        (uint32_t)level[((color >> 5) & 31) + PPU_fixedColorG(g_ppu)] << 8 |
+        level[((color >> 10) & 31) + PPU_fixedColorB(g_ppu)];
+  }
+}
+
+/* Lives and coins are the sprites 16..23. The renderer moves this slot range
+ * alone, so no kart, item, shadow or Lakitu goes with it. */
+static void anchor_counters(bool anchored) {
+  const bool move = anchored &&
+      SmkDisplayCountersShown(g_ppu->oam, g_ppu->highOam);
+  PpuSetWsHudOamShiftRange(g_ppu, kSmkCounterFirstSlot,
+                           move ? kSmkCounterSlots : 0);
+  PpuSetWsHudOamBand(g_ppu, move ? kSmkFrameHeight : 0, 1, kSmkRankLeft);
+}
+
 static void pip_picture_begin(void) {
   SmkRacePresentation race = SmkRacePresentationState();
   if (s_pip) s_pip->ready = 0;
@@ -94,6 +146,8 @@ static void pip_picture_begin(void) {
   PpuSetHdFrameCapture(&p->ppu, NULL);
   PpuClearOverlayBindings(&p->ppu);
   PpuSetExtraObjects(&p->ppu, NULL, 0);
+  /* The compositor places the counters itself. */
+  PpuSetWsHudOamShiftRange(&p->ppu, 0, 0);
   PpuSetExtraSpace(&p->ppu, (kSmkMaximumWidth - kSmkNativeWidth) / 2);
   /* SMK's trees are BG3. The shared renderer's ordinary BG3 HUD guard
    * would otherwise cut that scenery at the original 256-column edges. */
@@ -252,25 +306,15 @@ static void pip_picture_line(int line) {
     memcpy(p->primary_oam, g_ppu->oam, sizeof(p->primary_oam));
     memcpy(p->primary_high_oam, g_ppu->highOam,
            sizeof(p->primary_high_oam));
-    /* SMK draws the large position digit with two HDMA color windows, not
-     * sprites. Export that native mask as an additive HUD plane, then omit
-     * its color addition from the independent world picture. */
-    bool rank_window1 = g_ppu->window1left > g_ppu->window1right ||
-        (g_ppu->window1left >= 216 && g_ppu->window1right <= 255);
-    bool rank_window2 = g_ppu->window2left > g_ppu->window2right ||
-        (g_ppu->window2left >= 216 && g_ppu->window2right <= 255);
-    if (y >= 72 && rank_window1 && rank_window2 &&
-        GET_WINDOW_FLAGS(g_ppu, 5) == 0x0a &&
-        !(g_ppu->wbgobjlog & (3u << 10)) &&
-        g_ppu->cgwsel == 0x10 && (g_ppu->cgadsub & 1) &&
-        !(g_ppu->cgadsub & 0xc0)) {
+    /* Export the place number's native mask as an additive HUD plane, then
+     * omit its color addition from the independent world picture. */
+    if (rank_line(line)) {
       unsigned brightness = PPU_brightness(g_ppu);
       unsigned r = PPU_fixedColorR(g_ppu) * 255u * brightness / (31u * 15u);
       unsigned g = PPU_fixedColorG(g_ppu) * 255u * brightness / (31u * 15u);
       unsigned b = PPU_fixedColorB(g_ppu) * 255u * brightness / (31u * 15u);
       for (int x = 0; x < kSmkNativeWidth; ++x) {
-        if ((x >= g_ppu->window1left && x <= g_ppu->window1right) ||
-            (x >= g_ppu->window2left && x <= g_ppu->window2right))
+        if (rank_pixel(x))
           p->rank[y * kSmkNativeWidth + x] =
               0xff000000u | (r << 16) | (g << 8) | b;
       }
@@ -553,9 +597,9 @@ const uint32_t *SmkComposePipPicture(int output_width, int output_height,
   pip_blit(p,w,h,p->obj_hud,kSmkMaximumWidth,kSmkNativeColumn+176,source_y+80,48,24,
             w-margin-HUD_SIZE(88),h-margin-HUD_SIZE(24),
             HUD_SIZE(48),HUD_SIZE(24),0);
-  pip_blit(p,w,h,p->rank,kSmkNativeWidth,216,72,40,36,
-            w-margin-HUD_SIZE(40),h-margin-HUD_SIZE(36),
-            HUD_SIZE(40),HUD_SIZE(36),1);
+  pip_blit(p,w,h,p->rank,kSmkNativeWidth,kSmkRankLeft,kSmkRankTop,80,72,
+            w-margin-HUD_SIZE(80),h-margin-HUD_SIZE(72),
+            HUD_SIZE(80),HUD_SIZE(72),1);
   /* Put both four-entry columns below the main timer. This keeps all eight
    * entries readable without occupying the full height of the driving view. */
   for (int field = 0; field < 2; ++field) {
@@ -823,6 +867,9 @@ void SmkDrawPpuFrame(void) {
   const bool wide_race = s_widescreen_enabled && SmkGameplayActive();
   /* BG3 carries trees and hills in the race, not a fixed-width HUD. */
   PpuSetWidescreenBg3Widen(g_ppu, wide_race ? 1 : 0);
+  /* The original layout shows only the native columns: move nothing. */
+  const bool anchored =
+      wide_race && SmkDisplayGetMode() != kSmkViewportOriginal;
   if (s_widescreen_enabled) {
     if (wide_race) {
       PpuSetExtraSpace(g_ppu, s_widescreen_extra);
@@ -830,9 +877,7 @@ void SmkDrawPpuFrame(void) {
        * that strip, leaving the graphics below it at native scale. */
       PpuSetWidescreenLayerStretchBand(g_ppu, kRaceHudLayer, 1, kRaceHudTopEnd);
       /* BG2 contains the item boxes and timers. The upper timer has room to
-       * move right; the lower timer stays clear of player two's rank column.
-       * The original layout shows only the native columns: move nothing. */
-      const bool anchored = SmkDisplayGetMode() != kSmkViewportOriginal;
+       * move right; the lower timer stays clear of player two's rank column. */
       PpuSetWidescreenLayerAnchorBand(
           g_ppu, kRaceHudLayer, kRaceHudTopEnd, kRaceUpperHudBottom,
           anchored ? kRaceItemBoxRight : 0, anchored ? kRaceTimerLeft : 0);
@@ -847,6 +892,7 @@ void SmkDrawPpuFrame(void) {
     PpuSetExtraSpace(g_ppu, 0);
   }
   if (wide_race) SmkDisplayHideParkedRows(g_ppu->oam, g_ppu->highOam);
+  anchor_counters(anchored);
   dma_startDma(g_dma, s_frame_hdmaen, true);
   pip_picture_begin();
   for (int channel = 0; channel < 8; channel++) {
@@ -874,9 +920,14 @@ void SmkDrawPpuFrame(void) {
         memcpy(g_ppu->oam, event->oam, sizeof(event->oam));
         memcpy(g_ppu->highOam, event->high_oam, sizeof(event->high_oam));
         if (wide_race) SmkDisplayHideParkedRows(g_ppu->oam, g_ppu->highOam);
+        anchor_counters(anchored);
       }
     }
-    ppu_runLine(g_ppu, line);
+    if (anchored && rank_line(line) && g_ppu->renderBuffer &&
+        (g_ppu->renderFlags & kPpuRenderFlags_NewRenderer))
+      draw_line_with_rank_right(line);
+    else
+      ppu_runLine(g_ppu, line);
     pip_picture_line(line);
     for (int channel = 0; channel < 8; channel++) {
       if (active[channel]) SimpleHdma_DoLine(&channels[channel]);

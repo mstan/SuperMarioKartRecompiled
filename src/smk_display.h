@@ -71,6 +71,20 @@ unsigned SmkDisplayFinisherRows(const uint16_t oam[256],
  * what the game parks beyond its own right edge. */
 void SmkDisplayHideParkedRows(uint16_t oam[256], const uint8_t high_oam[32]);
 
+enum {
+  kSmkCounterFirstSlot = 16,  /* lives and coins, two rows of four */
+  kSmkCounterSlots = 8,
+  kSmkRankLeft = 176,         /* the place number's corner of a field, */
+  kSmkRankTop = 36,           /* large enough for its enlarged digits */
+};
+/* True when OAM slots 16..23 hold the race's lives and coin counters and
+ * nothing else, so they can move to a wide picture's right edge. */
+int SmkDisplayCountersShown(const uint16_t oam[256], const uint8_t high_oam[32]);
+/* The race draws the place number with the two colour windows. True when the
+ * open windows of field row `y` (0..111) lie in its corner. An empty window
+ * has left > right; at least one must be open. */
+int SmkDisplayRankRow(int y, int left1, int right1, int left2, int right2);
+
 uint32_t SmkPipMapInput(SmkPipControls *controls,
                         const SmkRacePresentation *race, uint32_t input);
 SmkViewportMode SmkDisplayRaceMode(const SmkRacePresentation *race);

@@ -104,6 +104,34 @@ void SmkDisplayHideParkedRows(uint16_t oam[256], const uint8_t high_oam[32]) {
       oam[slot * 2] = (uint16_t)((oam[slot * 2] & 255) | 0xe000);
 }
 
+int SmkDisplayCountersShown(const uint16_t oam[256], const uint8_t high_oam[32]) {
+  int shown = 0;
+  for (int i = 0; i < kSmkCounterSlots; ++i) {
+    const int slot = kSmkCounterFirstSlot + i;
+    const int x = oam[slot * 2] & 255;
+    const int y = oam[slot * 2] >> 8;
+    if (y == 0xe0 || ((high_oam[slot / 4] >> ((slot & 3) * 2)) & 1)) continue;
+    const int row = y % kSmkViewportHeight - 84;
+    /* Small tiles of the HUD's own palette and priority, at their place. */
+    if (((high_oam[slot / 4] >> ((slot & 3) * 2)) & 2) ||
+        (oam[slot * 2 + 1] >> 8) != 0x28 || (row != 0 && row != 8) ||
+        x < 182 || x > 214 || ((x - 182) & 7))
+      return 0;
+    shown = 1;
+  }
+  return shown;
+}
+
+static int rank_window(int left, int right) {
+  return left > right || left >= kSmkRankLeft;
+}
+
+int SmkDisplayRankRow(int y, int left1, int right1, int left2, int right2) {
+  return y >= kSmkRankTop && y < kSmkViewportHeight &&
+         (left1 <= right1 || left2 <= right2) &&
+         rank_window(left1, right1) && rank_window(left2, right2);
+}
+
 uint32_t SmkPipMapInput(SmkPipControls *c,
                         const SmkRacePresentation *race, uint32_t input) {
   const uint32_t x = 0x0200u << (race->driver_lower ? 12 : 0);

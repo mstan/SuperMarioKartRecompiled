@@ -264,6 +264,60 @@ static void test_finisher_rows(void) {
   assert(SmkDisplayFinisherRows(oam, high) == 14);
 }
 
+/* Slots 16..23 as the race sets them, in player one's field. */
+static void set_counters(uint16_t oam[256], int field) {
+  static const uint8_t x[8] = {182, 190, 198, 206, 190, 198, 206, 214};
+  static const uint16_t tile[8] = {0x285e, 0x285f, 0x284e, 0x28aa,
+                                   0x284f, 0x284e, 0x28a7, 0x28b7};
+  for (int i = 0; i < 8; ++i) {
+    oam[(16 + i) * 2] = (uint16_t)(x[i] | (field * 112 + (i < 4 ? 84 : 92)) << 8);
+    oam[(16 + i) * 2 + 1] = tile[i];
+  }
+}
+
+static void test_counters(void) {
+  uint16_t oam[256];
+  uint8_t high[32] = {0};
+  for (int slot = 0; slot < 128; ++slot) oam[slot * 2] = 0xe000, oam[slot * 2 + 1] = 0;
+  assert(!SmkDisplayCountersShown(oam, high));
+  for (int field = 0; field < 2; ++field) {
+    set_counters(oam, field);
+    assert(SmkDisplayCountersShown(oam, high));
+  }
+  /* A hidden digit does not matter; other sprites elsewhere do not either. */
+  oam[20 * 2] = 0xe0be;
+  oam[8 * 2] = 0x5478;
+  oam[24 * 2] = 0x3064;
+  oam[40 * 2] = 0x5cc8;
+  assert(SmkDisplayCountersShown(oam, high));
+  /* Anything else in these slots keeps all of them where the game put them:
+   * another place, another palette, a large tile. */
+  oam[21 * 2] = 0x3078;
+  assert(!SmkDisplayCountersShown(oam, high));
+  set_counters(oam, 0);
+  oam[17 * 2 + 1] = 0x3900;
+  assert(!SmkDisplayCountersShown(oam, high));
+  set_counters(oam, 0);
+  high[4] = 0x02;
+  assert(!SmkDisplayCountersShown(oam, high));
+  /* Parked left of the picture: not shown. */
+  high[4] = high[5] = 0x55;
+  assert(!SmkDisplayCountersShown(oam, high));
+}
+
+static void test_rank_row(void) {
+  /* The usual digit, the enlarged one after a change, one window only. */
+  assert(SmkDisplayRankRow(80, 224, 230, 233, 239));
+  assert(SmkDisplayRankRow(41, 192, 241, 255, 0));
+  assert(SmkDisplayRankRow(97, 255, 0, 200, 210));
+  /* No window open, a window elsewhere, the upper part of the field. */
+  assert(!SmkDisplayRankRow(80, 255, 0, 255, 0));
+  assert(!SmkDisplayRankRow(80, 224, 239, 0, 40));
+  assert(!SmkDisplayRankRow(80, 100, 239, 255, 0));
+  assert(!SmkDisplayRankRow(10, 224, 239, 255, 0));
+  assert(!SmkDisplayRankRow(112, 224, 239, 255, 0));
+}
+
 int main(void) {
   test_dual_geometry();
   test_dual_menu_geometry();
@@ -275,5 +329,7 @@ int main(void) {
   test_pip_geometry();
   test_pip_input();
   test_finisher_rows();
+  test_counters();
+  test_rank_row();
   return 0;
 }
