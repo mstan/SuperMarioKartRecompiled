@@ -245,6 +245,16 @@ static void test_finisher_rows(void) {
   oam[2] = 39 << 8 | 8;
   high[0] = 0xfa;
   assert(SmkDisplayFinisherRows(oam, high) == 1);
+  uint16_t shown[256];
+  memcpy(shown, oam, sizeof(shown));
+  shown[16] = 0x1234;
+  SmkDisplayHideParkedRows(shown, high);
+  assert(shown[0] == oam[0] && shown[2] == oam[2] && shown[1] == oam[1]);
+  for (int slot = 2; slot < 8; ++slot)
+    assert(shown[slot * 2] >> 8 == 0xe0 &&
+           (shown[slot * 2] & 255) == (oam[slot * 2] & 255) &&
+           shown[slot * 2 + 1] == oam[slot * 2 + 1]);
+  assert(shown[16] == 0x1234);
   /* All four; only the ninth X bit tells them from parked rows. */
   high[0] = high[1] = 0xaa;
   assert(SmkDisplayFinisherRows(oam, high) == 15);

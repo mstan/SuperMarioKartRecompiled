@@ -830,19 +830,23 @@ void SmkDrawPpuFrame(void) {
        * that strip, leaving the graphics below it at native scale. */
       PpuSetWidescreenLayerStretchBand(g_ppu, kRaceHudLayer, 1, kRaceHudTopEnd);
       /* BG2 contains the item boxes and timers. The upper timer has room to
-       * move right; the lower timer stays clear of player two's rank column. */
+       * move right; the lower timer stays clear of player two's rank column.
+       * The original layout shows only the native columns: move nothing. */
+      const bool anchored = SmkDisplayGetMode() != kSmkViewportOriginal;
       PpuSetWidescreenLayerAnchorBand(
           g_ppu, kRaceHudLayer, kRaceHudTopEnd, kRaceUpperHudBottom,
-          kRaceItemBoxRight, kRaceTimerLeft);
+          anchored ? kRaceItemBoxRight : 0, anchored ? kRaceTimerLeft : 0);
       PpuSetWidescreenLayerAnchorBandSlot(
           g_ppu, 1, kRaceHudLayer, kRaceLowerHudTop, kRaceLowerHudBottom,
-          kRaceItemBoxRight, kRaceLowerHudRightStart);
+          anchored ? kRaceItemBoxRight : 0,
+          anchored ? kRaceLowerHudRightStart : 0);
     } else {
       PpuSetExtraSpaceCentered(g_ppu, s_widescreen_extra);
     }
   } else {
     PpuSetExtraSpace(g_ppu, 0);
   }
+  if (wide_race) SmkDisplayHideParkedRows(g_ppu->oam, g_ppu->highOam);
   dma_startDma(g_dma, s_frame_hdmaen, true);
   pip_picture_begin();
   for (int channel = 0; channel < 8; channel++) {
@@ -869,6 +873,7 @@ void SmkDrawPpuFrame(void) {
         }
         memcpy(g_ppu->oam, event->oam, sizeof(event->oam));
         memcpy(g_ppu->highOam, event->high_oam, sizeof(event->high_oam));
+        if (wide_race) SmkDisplayHideParkedRows(g_ppu->oam, g_ppu->highOam);
       }
     }
     ppu_runLine(g_ppu, line);

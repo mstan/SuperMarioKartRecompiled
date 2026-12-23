@@ -97,6 +97,13 @@ unsigned SmkDisplayFinisherRows(const uint16_t oam[256],
   return rows;
 }
 
+void SmkDisplayHideParkedRows(uint16_t oam[256], const uint8_t high_oam[32]) {
+  unsigned rows = SmkDisplayFinisherRows(oam, high_oam);
+  for (int slot = 0; slot < 8; ++slot)
+    if (!(rows & (1u << (slot / 2))))
+      oam[slot * 2] = (uint16_t)((oam[slot * 2] & 255) | 0xe000);
+}
+
 uint32_t SmkPipMapInput(SmkPipControls *c,
                         const SmkRacePresentation *race, uint32_t input) {
   const uint32_t x = 0x0200u << (race->driver_lower ? 12 : 0);

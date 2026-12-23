@@ -67,6 +67,9 @@ typedef struct SmkPipControls {
  * a row waits right of the 256-pixel picture with a filler face tile. */
 unsigned SmkDisplayFinisherRows(const uint16_t oam[256],
                                 const uint8_t high_oam[32]);
+/* Move the other rows below the picture, so widescreen margins do not show
+ * what the game parks beyond its own right edge. */
+void SmkDisplayHideParkedRows(uint16_t oam[256], const uint8_t high_oam[32]);
 
 uint32_t SmkPipMapInput(SmkPipControls *controls,
                         const SmkRacePresentation *race, uint32_t input);
