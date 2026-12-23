@@ -7,7 +7,9 @@ snesrecomp_add_game(SuperMarioKartSNESRecomp TIER2 SOURCES src/main.c
     src/smk_runtime.c src/smk_display.c src/mods/smk_viewport_plugin.c)
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(smk_display_test tests/smk_display_test.c src/smk_display.c)
+    add_executable(smk_display_test tests/smk_display_test.c src/smk_display.c
+        ${SNESRECOMP_ROOT}/runner/src/desktop/display_layout.cpp)
     target_include_directories(smk_display_test PRIVATE src ${SNESRECOMP_ROOT}/runner/src)
+    target_link_libraries(smk_display_test PRIVATE retro_presentation)
     add_test(NAME smk_display_geometry COMMAND smk_display_test)
 endif()
